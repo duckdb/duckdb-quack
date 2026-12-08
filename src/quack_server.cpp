@@ -1,4 +1,5 @@
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
@@ -209,9 +210,13 @@ void QuackServer::ValidateToken(const string &token) {
 	}
 }
 
-QuackServer::QuackServer(ClientContext &context_p, const QuackUri &uri_p, const string &token_p)
-    : db_ptr(context_p.db), uri(uri_p), token(token_p) {
-	ValidateToken(token);
+QuackServer::QuackServer(ClientContext &context_p, const QuackListenOptions &options)
+    : db_ptr(context_p.db), address(options.Address()), token(options.Token()) {
+	auto &tls = options.Tls();
+	if (tls.Enabled()) {
+		certificate = tls.ResolveCertificate(FileSystem::GetFileSystem(context_p));
+		certificate_fingerprint = certificate->Fingerprint();
+	}
 	server_hmac_key = QuackRandomToken(*context_p.db);
 }
 

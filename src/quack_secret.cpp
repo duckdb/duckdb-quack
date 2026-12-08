@@ -1,7 +1,7 @@
 #include "duckdb/main/client_context.hpp"
 
+#include "common/quack_address.hpp"
 #include "quack_secret.hpp"
-#include "quack_uri.hpp"
 
 namespace duckdb {
 
@@ -54,8 +54,7 @@ unique_ptr<SecretEntry> QuackSecret::Find(ClientContext &context, optional_ptr<c
 }
 
 bool QuackSecret::TryGetEndpoint(const SecretEntry &entry, string &result) {
-	bool found = false;
-	QuackUri endpoint;
+	optional<QuackAddress> endpoint;
 	for (auto &scope : entry.secret->GetScope()) {
 		auto trimmed = scope;
 		StringUtil::Trim(trimmed);
@@ -63,19 +62,19 @@ bool QuackSecret::TryGetEndpoint(const SecretEntry &entry, string &result) {
 			// catch-all scope: it matches every server, so it points at none
 			continue;
 		}
-		QuackUri scope_uri(trimmed, /* endpoints are compared without SSL, the caller decides */ false);
-		if (found && scope_uri.CanonicalUri() != endpoint.CanonicalUri()) {
+		QuackAddress scope_address(trimmed);
+		if (endpoint && !(scope_address == *endpoint)) {
 			throw InvalidInputException("Secret \"%s\" is scoped to multiple endpoints (%s and %s) - specify the URI "
 			                            "explicitly to choose one",
-			                            entry.secret->GetName().GetIdentifierName(), endpoint.Uri(), scope_uri.Uri());
+			                            entry.secret->GetName().GetIdentifierName(), endpoint->ToString(),
+			                            scope_address.ToString());
 		}
-		endpoint = scope_uri;
-		found = true;
+		endpoint = scope_address;
 	}
-	if (found) {
-		result = endpoint.Uri();
+	if (endpoint) {
+		result = endpoint->ToString();
 	}
-	return found;
+	return endpoint.has_value();
 }
 
 void QuackSecret::CreateDefault(ClientContext &context, const string &token) {

@@ -6,10 +6,10 @@
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 
+#include "client/quack_client_endpoint.hpp"
 #include "quack_message.hpp"
 #include "quack_log.hpp"
 #include "quack_periodic_worker.hpp"
-#include "quack_uri.hpp"
 
 #include "httplib.hpp"
 
@@ -22,7 +22,7 @@ optional_idx QuackActiveClientQueryId(ClientContext &context);
 
 class QuackClient {
 public:
-	explicit QuackClient(DatabaseInstance &db_p, const QuackUri &uri_p);
+	QuackClient(DatabaseInstance &db_p, const QuackClientEndpoint &endpoint_p);
 	virtual ~QuackClient();
 
 	template <class TARGET>
@@ -78,10 +78,12 @@ public:
 	//! (incl. an async send whose pool thread has no ClientContext) logs under the checking-out query.
 	void SetRequestLogger(shared_ptr<Logger> logger);
 
-	static unique_ptr<QuackClient> GetClient(DatabaseInstance &db, const QuackUri &uri);
-	static unique_ptr<QuackClient> GetClient(ClientContext &context, const QuackUri &uri);
+	static unique_ptr<QuackClient> GetClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint);
+	static unique_ptr<QuackClient> GetClient(ClientContext &context, const QuackClientEndpoint &endpoint);
 
-	static shared_ptr<QuackClientConnection> ConnectToServer(ClientContext &context, const QuackUri &uri, string token,
+	//! Connects to a resolved endpoint; see QuackClientEndpoint::Resolve for where it and the token come from.
+	static shared_ptr<QuackClientConnection> ConnectToServer(ClientContext &context,
+	                                                         const QuackClientEndpoint &endpoint, string token,
 	                                                         string client_id, idx_t heartbeat_timeout_seconds);
 
 	//! Resolve the effective client_id for a new connection
@@ -101,7 +103,7 @@ protected:
 	mutex request_mutex;
 	MemoryStream write_stream;
 	DatabaseInstance &db;
-	QuackUri uri;
+	QuackClientEndpoint endpoint;
 	//! HTTP transport-log logger, stamped at checkout (see SetRequestLogger).
 	shared_ptr<Logger> request_logger;
 	//! See SetOwnerConnection
@@ -114,9 +116,8 @@ private:
 
 class QuackClientConnection : public enable_shared_from_this<QuackClientConnection> {
 public:
-	explicit QuackClientConnection(DatabaseInstance &db_p, unique_ptr<QuackClient> client_p, QuackUri uri_p,
-	                               string connection_id_p, idx_t heartbeat_timeout_seconds_p,
-	                               idx_t max_connections_cached = 1);
+	QuackClientConnection(DatabaseInstance &db_p, unique_ptr<QuackClient> client_p, QuackClientEndpoint endpoint_p,
+	                      string connection_id_p, idx_t heartbeat_timeout_seconds_p, idx_t max_connections_cached = 1);
 	~QuackClientConnection();
 
 	void CancelQuery(hugeint_t query_uuid);
@@ -124,8 +125,9 @@ public:
 	const string &ConnectionId() const {
 		return connection_id;
 	}
-	const QuackUri &ServerURI() const {
-		return uri;
+	//! Where and how this connection reaches its server.
+	const QuackClientEndpoint &Endpoint() const {
+		return endpoint;
 	}
 	idx_t HeartbeatTimeoutSeconds() const {
 		return heartbeat_timeout_seconds;
@@ -153,7 +155,7 @@ private:
 	unique_ptr<QuackClient> TakeClient(optional_ptr<ClientContext> context) const;
 
 	DatabaseInstance &db;
-	QuackUri uri;
+	QuackClientEndpoint endpoint;
 	string connection_id;
 	//! Lease timeout accepted by the server during the connection handshake.
 	idx_t heartbeat_timeout_seconds;
@@ -182,7 +184,7 @@ class HttpsQuackClient : public QuackClient {
 public:
 	static constexpr uint64_t HTTP_TIMEOUT_SECONDS = 86400;
 
-	HttpsQuackClient(DatabaseInstance &db, const QuackUri &uri_p);
+	HttpsQuackClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p);
 	~HttpsQuackClient() override;
 
 	string PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) override;
@@ -209,13 +211,13 @@ private:
 	bool teardown_request = false;
 };
 
-//! HTTPS client that trusts exactly one server certificate, the one whose SHA-256 fingerprint the URI
+//! HTTPS client that trusts exactly one server certificate, the one whose SHA-256 fingerprint the endpoint
 //! pins (ssl_fingerprint), instead of the CA chain. Self-signed quack_serve certificates never verify
 //! against a CA, so this is how a client authenticates such a server. Talks httplib+OpenSSL directly:
 //! the httpfs transport has no pinning hook.
 class PinnedHttpsQuackClient : public QuackClient {
 public:
-	PinnedHttpsQuackClient(DatabaseInstance &db, const QuackUri &uri_p);
+	PinnedHttpsQuackClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p);
 	~PinnedHttpsQuackClient() override;
 
 	string PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) override;

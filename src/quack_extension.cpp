@@ -1,3 +1,6 @@
+#include "common/quack_common_functions.hpp"
+#include "common/quack_tls.hpp"
+#include "server/quack_server_functions.hpp"
 #define DUCKDB_EXTENSION_MAIN
 
 #include <cstdlib>
@@ -16,7 +19,6 @@
 #include "storage/quack_optimizer.hpp"
 
 #include "storage/quack_catalog.hpp"
-#include "quack_active_connections.hpp"
 #include "quack_clear_cache.hpp"
 #include "quack_client.hpp"
 #include "quack_extension.hpp"
@@ -26,9 +28,7 @@
 #include "quack_scan_from_client.hpp"
 #include "quack_secret.hpp"
 #include "quack_cancel.hpp"
-#include "quack_startstop.hpp"
 #include "quack_storage.hpp"
-#include "quack_uri.hpp"
 
 namespace duckdb {
 
@@ -54,7 +54,7 @@ static unique_ptr<BaseSecret> CreateQuackSecretFromConfig(ClientContext &, Creat
 			secret->secret_map["extra_http_headers"] = named_param.second;
 		} else if (lower_name == "ssl_fingerprint") {
 			// validated here so a typo fails at CREATE SECRET rather than at the first connection
-			secret->secret_map["ssl_fingerprint"] = QuackUri::NormalizeFingerprint(named_param.second.ToString());
+			secret->secret_map["ssl_fingerprint"] = QuackTls::NormalizeFingerprint(named_param.second.ToString());
 		} else {
 			throw InvalidInputException("Unknown named parameter for quack secret: %s", lower_name);
 		}
@@ -281,16 +281,12 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(QuackScanFunction::GetFunction());
 	loader.RegisterFunction(QuackScanByNameFunction::GetFunction());
 	loader.RegisterFunction(QuackScanFromClientFunction::GetFunction());
-	loader.RegisterFunction(QuackServeFunction::GetFunction());
 	loader.RegisterFunction(QuackCancelFunction::GetFunction());
-	loader.RegisterFunction(QuackStopFunction::GetFunction());
-	loader.RegisterFunction(QuackServerListFunction::GetFunction());
-	loader.RegisterFunction(QuackGenerateKeysFunction::GetFunction());
 	loader.RegisterFunction(QuackClearCacheFunction::GetFunction());
 	loader.RegisterFunction(GetQuackIdentifyFunction());
-	loader.RegisterFunction(QuackActiveConnectionsFunction::GetFunction());
 
-	loader.RegisterFunction(QuackParseUriFunction::GetFunction());
+	QuackCommonFunctions::Register(loader);
+	QuackServerFunctions::Register(loader);
 
 	// (ab)use storage extension info to store our state
 	auto ext = duckdb::make_shared_ptr<QuackStorageExtension>();

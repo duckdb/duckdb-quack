@@ -10,12 +10,9 @@
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
-#include "quack_ssl_key_generator.hpp"
-
+#include "common/quack_tls.hpp"
 #include "quack_client.hpp"
-#include "quack_secret.hpp"
 #include "quack_session_state.hpp"
-#include "quack_uri.hpp"
 
 namespace duckdb {
 
@@ -24,22 +21,15 @@ static milliseconds HeartbeatInterval(idx_t heartbeat_timeout_seconds, RandomEng
 	return milliseconds(static_cast<int64_t>(interval_ms * random.NextRandom(0.8, 1.2)));
 }
 
-template <class T>
-string GetUriPart(T ele) {
-	if (ele.afterLast - ele.first < 1) {
-		throw InvalidInputException("Invalid URI");
-	}
-	return string(ele.first, ele.afterLast - ele.first);
-}
-
-//! Resolve the optional EXTRA_HTTP_HEADERS from the `quack` secret scoped to this URI and add them
+//! Resolve the optional EXTRA_HTTP_HEADERS from the `quack` secret scoped to this address and add them
 //! to `headers`. Silently does nothing when no matching secret / header map is present.
-static void LoadExtraHttpHeaders(optional_ptr<ClientContext> context, DatabaseInstance &db, const QuackUri &uri,
+static void LoadExtraHttpHeaders(optional_ptr<ClientContext> context, DatabaseInstance &db, const QuackAddress &address,
                                  HTTPHeaders &headers) {
 	auto &secret_manager = SecretManager::Get(db);
 	auto transaction = context ? CatalogTransaction::GetSystemCatalogTransaction(*context)
 	                           : CatalogTransaction::GetSystemTransaction(db);
-	auto match = secret_manager.LookupSecret(transaction, uri.Uri(), "quack");
+	// by the canonical form, as for the token: the scope match must not depend on how the address was written
+	auto match = secret_manager.LookupSecret(transaction, address.ToString(), "quack");
 	if (!match.HasMatch()) {
 		return;
 	}
@@ -64,7 +54,8 @@ void QuackClientConnection::CancelQuery(hugeint_t query_uuid) {
 	client->Request<SuccessResponse>(nullptr, make_uniq<CancelRequestMessage>(connection_id, query_uuid));
 }
 
-QuackClient::QuackClient(DatabaseInstance &db_p, const QuackUri &uri_p) : db(db_p), uri(uri_p) {
+QuackClient::QuackClient(DatabaseInstance &db_p, const QuackClientEndpoint &endpoint_p)
+    : db(db_p), endpoint(endpoint_p) {
 }
 
 QuackClient::~QuackClient() {
@@ -113,11 +104,12 @@ void QuackClient::LogRequest(Logger &logger, MessageType request_type, const str
 	}
 	// client_id_hash and client_address are server-side fields, so they are empty here.
 	auto msg = QuackLogType::ConstructLogMessage(request_type, connection_id, string(), client_query_id, query,
-	                                             uri.Http(), duration_ms, response_type, error, string());
+	                                             endpoint.HttpUrl(), duration_ms, response_type, error, string());
 	logger.WriteLog(QuackLogType::NAME, QuackLogType::LEVEL, msg);
 }
 
-HttpsQuackClient::HttpsQuackClient(DatabaseInstance &db, const QuackUri &uri_p) : QuackClient(db, uri_p) {};
+HttpsQuackClient::HttpsQuackClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p)
+    : QuackClient(db, endpoint_p) {};
 
 HttpsQuackClient::~HttpsQuackClient() {
 }
@@ -125,7 +117,7 @@ HttpsQuackClient::~HttpsQuackClient() {
 string HttpsQuackClient::PostRawLocked(const_data_ptr_t data, idx_t size) {
 	D_ASSERT(http_params);
 	auto &http_util = HTTPUtil::Get(db);
-	auto request_url = uri.Http() + "/quack";
+	auto request_url = endpoint.HttpUrl() + "/quack";
 	HTTPHeaders headers = extra_headers;
 	PostRequestInfo post_request(request_url, headers, *http_params, data, size);
 	unique_ptr<HTTPResponse> response;
@@ -145,14 +137,14 @@ string HttpsQuackClient::PostRawLocked(const_data_ptr_t data, idx_t size) {
 void HttpsQuackClient::EnsureHttpParams(optional_ptr<ClientContext> context) {
 	if (!http_params) {
 		auto &http_util = HTTPUtil::Get(db);
-		auto request_url = uri.Http() + "/quack";
+		auto request_url = endpoint.HttpUrl() + "/quack";
 		if (context && context->transaction.HasActiveTransaction()) {
 			http_params = http_util.InitializeParameters(*context, request_url);
 		} else {
 			http_params = http_util.InitializeParameters(db, request_url);
 		}
 		// Resolve EXTRA_HTTP_HEADERS from the quack secret once; reused for every request on this client.
-		LoadExtraHttpHeaders(context, db, uri, extra_headers);
+		LoadExtraHttpHeaders(context, db, endpoint.Address(), extra_headers);
 	}
 	http_params->timeout = HTTP_TIMEOUT_SECONDS;
 	http_params->retries = 0;
@@ -210,13 +202,14 @@ unique_ptr<QuackMessage> HttpsQuackClient::RequestInternal(optional_ptr<ClientCo
 	return response_message;
 }
 
-PinnedHttpsQuackClient::PinnedHttpsQuackClient(DatabaseInstance &db, const QuackUri &uri_p) : QuackClient(db, uri_p) {
-	D_ASSERT(uri.Ssl() && !uri.SslFingerprint().empty());
-	https_client = make_uniq<duckdb_httplib_openssl::Client>(uri.Http());
+PinnedHttpsQuackClient::PinnedHttpsQuackClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p)
+    : QuackClient(db, endpoint_p) {
+	D_ASSERT(endpoint.Ssl() && !endpoint.SslFingerprint().empty());
+	https_client = make_uniq<duckdb_httplib_openssl::Client>(endpoint.HttpUrl());
 	// The pin is the whole trust decision: accept exactly the certificate with this fingerprint, reject
 	// anything else. Accepting here also skips the CA and hostname checks, which a self-signed
 	// certificate cannot pass anyway.
-	auto expected_fingerprint = uri.SslFingerprint();
+	auto expected_fingerprint = endpoint.SslFingerprint();
 	https_client->set_session_verifier([expected_fingerprint](duckdb_httplib_openssl::tls::session_t session)
 	                                       -> duckdb_httplib_openssl::SSLVerifierResponse {
 		auto ssl = static_cast<SSL *>(session);
@@ -224,7 +217,7 @@ PinnedHttpsQuackClient::PinnedHttpsQuackClient(DatabaseInstance &db, const Quack
 		if (!cert) {
 			return duckdb_httplib_openssl::SSLVerifierResponse::CertificateRejected;
 		}
-		auto fingerprint = QuackUri::NormalizeFingerprint(SslKeyGenerator::CertificateFingerprint(cert));
+		auto fingerprint = QuackTls::NormalizeFingerprint(QuackTls::CertificateFingerprint(cert));
 		X509_free(cert);
 		return fingerprint == expected_fingerprint ? duckdb_httplib_openssl::SSLVerifierResponse::CertificateAccepted
 		                                           : duckdb_httplib_openssl::SSLVerifierResponse::CertificateRejected;
@@ -259,13 +252,14 @@ string PinnedHttpsQuackClient::PostRawLocked(const_data_ptr_t data, idx_t size) 
 		if (error == duckdb_httplib_openssl::Error::SSLServerVerification) {
 			throw IOException("Failed to send message: the certificate presented by %s does not match the pinned "
 			                  "ssl_fingerprint",
-			                  uri.Http());
+			                  endpoint.HttpUrl());
 		}
 		throw IOException("Failed to send message: %s error for HTTP POST to '%s/quack'",
-		                  duckdb_httplib_openssl::to_string(error), uri.Http());
+		                  duckdb_httplib_openssl::to_string(error), endpoint.HttpUrl());
 	}
 	if (result->status != 200) {
-		throw IOException("Failed to send message: HTTP %d for HTTP POST to '%s/quack'", result->status, uri.Http());
+		throw IOException("Failed to send message: HTTP %d for HTTP POST to '%s/quack'", result->status,
+		                  endpoint.HttpUrl());
 	}
 	return std::move(result->body);
 }
@@ -298,27 +292,27 @@ unique_ptr<QuackMessage> PinnedHttpsQuackClient::RequestInternal(optional_ptr<Cl
 	return response_message;
 }
 
-unique_ptr<QuackClient> QuackClient::GetClient(DatabaseInstance &db, const QuackUri &uri) {
-	if (uri.Ssl() && !uri.SslFingerprint().empty()) {
+unique_ptr<QuackClient> QuackClient::GetClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint) {
+	if (!endpoint.SslFingerprint().empty()) {
 		// pinned: our own TLS client, nothing from httpfs is involved
-		return make_uniq<PinnedHttpsQuackClient>(db, uri);
+		return make_uniq<PinnedHttpsQuackClient>(db, endpoint);
 	}
 	ExtensionHelper::AutoLoadExtension(db, "httpfs");
 	if (!db.ExtensionIsLoaded("httpfs")) {
 		throw MissingExtensionException("The quack extension requires the httpfs extension to be loaded!");
 	}
 
-	return make_uniq<HttpsQuackClient>(db, uri);
+	return make_uniq<HttpsQuackClient>(db, endpoint);
 }
 
-unique_ptr<QuackClient> QuackClient::GetClient(ClientContext &context, const QuackUri &uri) {
-	return GetClient(*context.db, uri);
+unique_ptr<QuackClient> QuackClient::GetClient(ClientContext &context, const QuackClientEndpoint &endpoint) {
+	return GetClient(*context.db, endpoint);
 }
 
-QuackClientConnection::QuackClientConnection(DatabaseInstance &db_p, unique_ptr<QuackClient> client_p, QuackUri uri_p,
-                                             string connection_id_p, idx_t heartbeat_timeout_seconds_p,
-                                             idx_t max_connections_cached_p)
-    : db(db_p), uri(std::move(uri_p)), connection_id(std::move(connection_id_p)),
+QuackClientConnection::QuackClientConnection(DatabaseInstance &db_p, unique_ptr<QuackClient> client_p,
+                                             QuackClientEndpoint endpoint_p, string connection_id_p,
+                                             idx_t heartbeat_timeout_seconds_p, idx_t max_connections_cached_p)
+    : db(db_p), endpoint(std::move(endpoint_p)), connection_id(std::move(connection_id_p)),
       heartbeat_timeout_seconds(heartbeat_timeout_seconds_p), max_connections_cached(max_connections_cached_p) {
 	if (client_p) {
 		StoreClient(std::move(client_p));
@@ -401,37 +395,19 @@ idx_t QuackClient::ResolveHeartbeatTimeout(ClientContext &context, optional_ptr<
 	return timeout_seconds;
 }
 
-shared_ptr<QuackClientConnection> QuackClient::ConnectToServer(ClientContext &context, const QuackUri &uri,
-                                                               string token, string client_id,
-                                                               idx_t heartbeat_timeout_seconds) {
+shared_ptr<QuackClientConnection> QuackClient::ConnectToServer(ClientContext &context,
+                                                               const QuackClientEndpoint &endpoint, string token,
+                                                               string client_id, idx_t heartbeat_timeout_seconds) {
 	// Single choke point for every connection path (ATTACH + quack_query), so a malformed client_id is
 	// rejected here regardless of where it came from.
 	ValidateClientId(client_id);
 	ValidateHeartbeatTimeout(heartbeat_timeout_seconds);
-	// whatever the caller did not supply comes from the secret manager: the token, and the pinned server
-	// certificate fingerprint
-	auto server_uri = uri;
-	if (token.empty() || server_uri.SslFingerprint().empty()) {
-		// canonical form, so the scope match does not depend on how the endpoint was spelled
-		auto secret = QuackSecret::Find(context, nullptr, uri.CanonicalUri());
-		if (secret) {
-			if (token.empty()) {
-				token = QuackSecret::GetToken(*secret);
-			}
-			string secret_fingerprint;
-			if (server_uri.SslFingerprint().empty() && QuackSecret::TryGetSslFingerprint(*secret, secret_fingerprint)) {
-				// a pin only makes sense over TLS, so it turns HTTPS on
-				server_uri.SetSslFingerprint(secret_fingerprint);
-				server_uri.SetSsl(true);
-			}
-		}
-	}
 	if (token.empty()) {
 		throw InvalidInputException("Could not find a Quack authentication token");
 	}
 
 	// open a HTTP client to the server
-	auto client = QuackClient::GetClient(context, server_uri);
+	auto client = QuackClient::GetClient(context, endpoint);
 
 	// submit the connection request
 	auto connection_request_response = client->Request<ConnectionResponseMessage>(
@@ -449,7 +425,7 @@ shared_ptr<QuackClientConnection> QuackClient::ConnectToServer(ClientContext &co
 	// clients than ever POST concurrently, and each cached client pins a server connection slot.
 	idx_t pool_size = MaxValue<idx_t>(1, (idx_t)TaskScheduler::GetScheduler(context).NumberOfAsyncThreads());
 	auto connection =
-	    make_shared_ptr<QuackClientConnection>(*context.db, std::move(client), server_uri, std::move(connection_id),
+	    make_shared_ptr<QuackClientConnection>(*context.db, std::move(client), endpoint, std::move(connection_id),
 	                                           accepted_heartbeat_timeout_seconds, pool_size);
 	connection->StartHeartbeat();
 	return connection;
@@ -465,7 +441,7 @@ unique_ptr<QuackClient> QuackClientConnection::TakeClient(optional_ptr<ClientCon
 		}
 	}
 	if (!result) {
-		result = QuackClient::GetClient(db, uri);
+		result = QuackClient::GetClient(db, endpoint);
 	}
 	result->SetRequestLogger(context ? context->GetContext().GetLoggerPtr() : nullptr);
 	return result;
@@ -476,7 +452,7 @@ unique_ptr<QuackClientWrapper> QuackClientConnection::GetClient(ClientContext &c
 		throw InvalidInputException(
 		    "The Quack server at %s invalidated its database, so this attached database is gone with it. The "
 		    "server has to be restarted; DETACH and ATTACH again to use it afterwards.",
-		    uri.Uri());
+		    endpoint.Address().ToString());
 	}
 	// An in-process server shares the attached catalogs with its clients. A statement it runs for connection X
 	// must not send a request over X: it would supersede itself and hang.
@@ -484,7 +460,7 @@ unique_ptr<QuackClientWrapper> QuackClientConnection::GetClient(ClientContext &c
 		if (session_state->ConnectionId() == connection_id) {
 			throw InvalidInputException("A statement cannot route back through its own connection (database %s is "
 			                            "attached through the connection this statement runs for)",
-			                            uri.Uri());
+			                            endpoint.Address().ToString());
 		}
 	}
 	auto result = TakeClient(context);

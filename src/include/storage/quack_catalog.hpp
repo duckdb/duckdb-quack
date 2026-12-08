@@ -10,7 +10,6 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "storage/quack_schema.hpp"
-#include "quack_uri.hpp"
 
 #include <condition_variable>
 
@@ -19,11 +18,12 @@ namespace duckdb {
 class QuackCatalog;
 class QuackClient;
 class QuackClientConnection;
+class QuackClientEndpoint;
 
 class QuackCatalog : public Catalog {
 public:
-	explicit QuackCatalog(AttachedDatabase &db_p, const QuackUri &server_uri_p, ClientContext &context,
-	                      const string &token, string client_id, idx_t heartbeat_timeout_seconds);
+	QuackCatalog(AttachedDatabase &db_p, const QuackClientEndpoint &endpoint, ClientContext &context,
+	             const string &token, string client_id, idx_t heartbeat_timeout_seconds);
 	~QuackCatalog() override;
 
 public:
@@ -80,7 +80,6 @@ public:
 	}
 
 	unique_ptr<ColumnDataCollection> ExecuteCommandInternal(ClientContext &context, const string &query);
-	const QuackUri &GetServerUri();
 	const string &GetConnectionId();
 
 	shared_ptr<QuackClientConnection> GetClientConnection();

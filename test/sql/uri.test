@@ -95,7 +95,7 @@ Missing hostname
 statement error
 select unnest(quack_uri_parser('quack::', true));
 ----
-Invalid Port
+Missing hostname
 
 
 statement error

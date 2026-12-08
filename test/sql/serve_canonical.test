@@ -31,7 +31,7 @@ CALL quack_stop('quack:127.0.0.1');
 query III
 FROM quack_serve('quack:127.0.0.1', token='ijkl');
 ----
-quack:127.0.0.1	http://127.0.0.1:9494	ijkl
+quack:127.0.0.1:9494	http://127.0.0.1:9494	ijkl
 
 # And both surface forms still collide with the active server.
 statement error
