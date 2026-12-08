@@ -9,6 +9,7 @@
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function.hpp"
 #include "duckdb/function/table_function.hpp"
 
 #include "duckdb/main/client_context.hpp"
@@ -331,7 +332,7 @@ void ActiveConnections(ClientContext &context, TableFunctionInput &input, DataCh
 		                                                        : Value(connection.client_id_hash));
 		output.data[5].Append(connection.cached_rows.IsValid()
 		                          ? Value::BIGINT(NumericCast<int64_t>(connection.cached_rows.GetIndex()))
-		                          : Value(LogicalType::BIGINT));
+								  : Value(LogicalType::BIGINT));
 		output.data[6].Append(idle ? Value(LogicalType::TIMESTAMP) : Value::TIMESTAMP(connection.query_started_at));
 	}
 }
@@ -387,6 +388,34 @@ void GenerateKeys(ClientContext &context, TableFunctionInput &input, DataChunk &
 }
 
 //===--------------------------------------------------------------------===//
+// Default authentication and authorization
+//===--------------------------------------------------------------------===//
+//! Compares without stopping at the first difference to prevent exposing a timing oracle.
+bool TimingSafeEqual(const string &a, const string &b) {
+	if (a.size() != b.size()) {
+		return false;
+	}
+	volatile unsigned char result = 0;
+	for (size_t i = 0; i < a.size(); i++) {
+		result |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
+	}
+	return result == 0;
+}
+
+//! The default quack_authentication_function: whether the client sent the token of the server.
+void CheckToken(const DataChunk &args, ExpressionState &state, Vector &result) {
+	auto client_token = args.GetValue(1, 0).GetValue<string>();
+	auto server_token = args.GetValue(2, 0).GetValue<string>();
+
+	result.SetValue(0, Value::BOOLEAN(TimingSafeEqual(client_token, server_token)));
+}
+
+//! The default quack_authorization_function: every query runs as it was sent.
+void NopAuthorization(const DataChunk &args, ExpressionState &, Vector &result) {
+	result.SetValue(0, args.GetValue(1, 0));
+}
+
+//===--------------------------------------------------------------------===//
 // Function creation
 //===--------------------------------------------------------------------===//
 TableFunctionSet ServeFunction() {
@@ -437,6 +466,23 @@ TableFunction GenerateKeysFunction() {
 	                     RunOnceInitGlobal);
 }
 
+ScalarFunction CheckTokenFunction() {
+	ScalarFunction function("quack_check_token",
+	                        {/* connection id */ LogicalType::VARCHAR, /* auth string */ LogicalType::VARCHAR,
+	                         /* token */ LogicalType::VARCHAR},
+	                        LogicalType::BOOLEAN, CheckToken);
+	function.SetVolatile();
+	return function;
+}
+
+ScalarFunction NopAuthorizationFunction() {
+	ScalarFunction function("quack_nop_authorization",
+	                        {/* connection id */ LogicalType::VARCHAR, /* query string */ LogicalType::VARCHAR},
+	                        LogicalType::VARCHAR, NopAuthorization);
+	function.SetVolatile();
+	return function;
+}
+
 } // namespace
 
 void QuackServerFunctions::Register(ExtensionLoader &loader) {
@@ -445,6 +491,8 @@ void QuackServerFunctions::Register(ExtensionLoader &loader) {
 	loader.RegisterFunction(ServerListFunction());
 	loader.RegisterFunction(ActiveConnectionsFunction());
 	loader.RegisterFunction(GenerateKeysFunction());
+	loader.RegisterFunction(CheckTokenFunction());
+	loader.RegisterFunction(NopAuthorizationFunction());
 }
 
 } // namespace duckdb
