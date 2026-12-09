@@ -85,6 +85,7 @@ unique_ptr<BaseSecret> CreateQuackSecretFromConfig(ClientContext &, CreateSecret
 		secret->TrySetValue(key, input);
 	}
 
+	// normalize the fingerprint here so we fail during `CREATE SECRET`
 	if (secret->TrySetValue("ssl_fingerprint", input)) {
 		auto &fingerprint = secret->secret_map["ssl_fingerprint"];
 		fingerprint = QuackTls::NormalizeFingerprint(fingerprint.ToString());
