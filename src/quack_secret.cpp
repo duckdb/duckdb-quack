@@ -1,6 +1,8 @@
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
 
 #include "common/quack_address.hpp"
+#include "common/quack_tls.hpp"
 #include "quack_secret.hpp"
 
 namespace duckdb {
@@ -73,7 +75,41 @@ optional<QuackAddress> ScopeAddress(const SecretEntry &entry) {
 	return result;
 }
 
+unique_ptr<BaseSecret> CreateQuackSecretFromConfig(ClientContext &, CreateSecretInput &input) {
+	auto scope = input.scope;
+	if (scope.empty()) {
+		scope.emplace_back("quack:");
+	}
+	auto secret = make_uniq<KeyValueSecret>(scope, input.type, input.provider, input.name);
+	for (auto &key : {"token", "extra_http_headers"}) {
+		secret->TrySetValue(key, input);
+	}
+
+	if (secret->TrySetValue("ssl_fingerprint", input)) {
+		auto &fingerprint = secret->secret_map["ssl_fingerprint"];
+		fingerprint = QuackTls::NormalizeFingerprint(fingerprint.ToString());
+	}
+
+	secret->redact_keys = {"token"};
+	return std::move(secret);
+}
+
 } // namespace
+
+void QuackSecret::Register(ExtensionLoader &loader) {
+	SecretType secret_type;
+	secret_type.name = Identifier(TYPE);
+	secret_type.deserializer = KeyValueSecret::Deserialize<KeyValueSecret>;
+	secret_type.default_provider = "config";
+	secret_type.extension = "quack";
+	loader.RegisterSecretType(secret_type);
+
+	CreateSecretFunction config_fun = {TYPE, "config", CreateQuackSecretFromConfig};
+	config_fun.named_parameters["token"] = LogicalType::VARCHAR;
+	config_fun.named_parameters["extra_http_headers"] = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
+	config_fun.named_parameters["ssl_fingerprint"] = LogicalType::VARCHAR;
+	loader.RegisterFunction(config_fun);
+}
 
 QuackAddress QuackSecret::Resolve(ClientContext &context, const optional<QuackAddress> &address,
                                   optional_ptr<const Value> secret_name, unique_ptr<SecretEntry> &secret) {

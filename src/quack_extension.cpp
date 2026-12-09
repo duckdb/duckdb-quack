@@ -1,5 +1,4 @@
 #include "common/quack_common_functions.hpp"
-#include "common/quack_tls.hpp"
 #include "server/quack_server_functions.hpp"
 #define DUCKDB_EXTENSION_MAIN
 
@@ -12,8 +11,6 @@
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension_helper.hpp"
-#include "duckdb/main/secret/secret.hpp"
-#include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "storage/quack_optimizer.hpp"
@@ -37,45 +34,6 @@ static void ValidateHeartbeatTimeoutSetting(ClientContext &, SetScope, Value &pa
 		throw InvalidInputException("heartbeat_timeout cannot be null");
 	}
 	QuackClient::ValidateHeartbeatTimeout(parameter.GetValue<idx_t>());
-}
-
-static unique_ptr<BaseSecret> CreateQuackSecretFromConfig(ClientContext &, CreateSecretInput &input) {
-	auto scope = input.scope;
-	if (scope.empty()) {
-		scope.emplace_back("quack:");
-	}
-	auto secret = make_uniq<KeyValueSecret>(scope, input.type, input.provider, input.name);
-	for (const auto &named_param : input.options) {
-		auto lower_name = StringUtil::Lower(named_param.first);
-		if (lower_name == "token") {
-			secret->secret_map["token"] = named_param.second.ToString();
-		} else if (lower_name == "extra_http_headers") {
-			// Stored as a MAP(VARCHAR, VARCHAR) Value; injected into every quack HTTP request.
-			secret->secret_map["extra_http_headers"] = named_param.second;
-		} else if (lower_name == "ssl_fingerprint") {
-			// validated here so a typo fails at CREATE SECRET rather than at the first connection
-			secret->secret_map["ssl_fingerprint"] = QuackTls::NormalizeFingerprint(named_param.second.ToString());
-		} else {
-			throw InvalidInputException("Unknown named parameter for quack secret: %s", lower_name);
-		}
-	}
-	secret->redact_keys = {"token"};
-	return std::move(secret);
-}
-
-static void RegisterQuackSecretType(ExtensionLoader &loader) {
-	SecretType secret_type;
-	secret_type.name = Identifier(QuackSecret::TYPE);
-	secret_type.deserializer = KeyValueSecret::Deserialize<KeyValueSecret>;
-	secret_type.default_provider = "config";
-	secret_type.extension = "quack";
-	loader.RegisterSecretType(secret_type);
-
-	CreateSecretFunction config_fun = {QuackSecret::TYPE, "config", CreateQuackSecretFromConfig};
-	config_fun.named_parameters["token"] = LogicalType::VARCHAR;
-	config_fun.named_parameters["extra_http_headers"] = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
-	config_fun.named_parameters["ssl_fingerprint"] = LogicalType::VARCHAR;
-	loader.RegisterFunction(config_fun);
 }
 
 static void QuackConnectionIdFunc(const DataChunk &args, ExpressionState &state, Vector &result) {
@@ -234,7 +192,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	quack_optimizer.optimize_function = QuackOptimizer::Optimize;
 	OptimizerExtension::Register(config, std::move(quack_optimizer));
 
-	RegisterQuackSecretType(loader);
+	QuackSecret::Register(loader);
 
 	ScalarFunction quack_connection_id("quack_connection_id", {LogicalType::VARCHAR}, LogicalType::VARCHAR,
 	                                   QuackConnectionIdFunc);

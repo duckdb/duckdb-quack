@@ -14,6 +14,7 @@
 
 namespace duckdb {
 
+class ExtensionLoader;
 class QuackAddress;
 
 //! Resolution of `quack` secrets, shared by the server side (quack_serve) and the client side (ATTACH).
@@ -23,6 +24,9 @@ public:
 	static constexpr const char *TYPE = "quack";
 	//! The name DuckDB gives an unnamed `CREATE SECRET (TYPE quack, ...)`, i.e. the default quack secret
 	static constexpr const char *DEFAULT_NAME = "__default_quack";
+
+	//! Registers the `quack` secret type and the function that creates one from `CREATE SECRET`.
+	static void Register(ExtensionLoader &loader);
 
 	//! The secret to use and the address it leads to. The server and the client both resolve through this,
 	//! so that `quack_serve()` and `ATTACH 'quack:'` meet.
