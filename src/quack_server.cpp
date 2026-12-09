@@ -204,12 +204,6 @@ QuackConnection::~QuackConnection() {
 	AbortStatement(*this, "connection closed during fetch");
 }
 
-void QuackServer::ValidateToken(const string &token) {
-	if (token.size() < 4) {
-		throw InvalidInputException("Quack server token must be at least 4 characters long");
-	}
-}
-
 QuackServer::QuackServer(ClientContext &context_p, const QuackListenOptions &options)
     : db_ptr(context_p.db), address(options.Address()), token(options.Token()) {
 	auto &tls = options.Tls();

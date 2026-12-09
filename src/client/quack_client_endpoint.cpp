@@ -47,37 +47,6 @@ QuackClientEndpoint QuackClientEndpoint::PinnedTls(QuackAddress address, const s
 
 namespace {
 
-//! The one secret that supplies whatever was not passed: the one that was named, else the one scoped to the
-//! address.
-unique_ptr<SecretEntry> FindSecret(ClientContext &context, const optional<QuackAddress> &address,
-                                   const QuackClientParameters &parameters) {
-	if (parameters.token && parameters.secret) {
-		throw InvalidInputException("Cannot specify both token and secret - the secret supplies the token");
-	}
-	// Looked up by the canonical form of the address, so that the match does not depend on how it was written.
-	if (address) {
-		return QuackSecret::Find(context, parameters.secret, address->ToString());
-	}
-	// Without a host we connect to the default address. With neither a host nor a token to go on, a lone secret
-	// is the default one, and its scope then says where to connect.
-	auto default_lookup = parameters.token ? QuackSecret::DefaultLookup::SCOPE_MATCH_ONLY
-	                                       : QuackSecret::DefaultLookup::ALLOW_SINGLE_SECRET;
-	return QuackSecret::Find(context, parameters.secret, QuackAddress(QuackAddress::DEFAULT_URI).ToString(),
-	                         default_lookup);
-}
-
-//! The address that was passed, else the one the secret is scoped to, else the default.
-QuackAddress ConnectAddress(const optional<QuackAddress> &address, optional_ptr<const SecretEntry> secret) {
-	if (address) {
-		return *address;
-	}
-	string endpoint;
-	if (secret && QuackSecret::TryGetEndpoint(*secret, endpoint)) {
-		return QuackAddress(endpoint);
-	}
-	return QuackAddress(QuackAddress::DEFAULT_URI);
-}
-
 string ResolveToken(const QuackClientParameters &parameters, optional_ptr<const SecretEntry> secret) {
 	if (parameters.token) {
 		return *parameters.token;
@@ -103,8 +72,12 @@ string ResolveSslFingerprint(const QuackClientParameters &parameters, optional_p
 
 QuackClientEndpoint QuackClientEndpoint::Resolve(ClientContext &context, const optional<QuackAddress> &passed_address,
                                                  const QuackClientParameters &parameters, string &token) {
-	auto secret = FindSecret(context, passed_address, parameters);
-	auto address = ConnectAddress(passed_address, secret.get());
+	if (parameters.token && parameters.secret) {
+		throw InvalidInputException("Cannot specify both token and secret - the secret supplies the token");
+	}
+	// the one secret that supplies whatever was not passed, and the address to connect to if none was passed
+	unique_ptr<SecretEntry> secret;
+	auto address = QuackSecret::Resolve(context, passed_address, parameters.secret, secret);
 	token = ResolveToken(parameters, secret.get());
 	auto ssl_fingerprint = ResolveSslFingerprint(parameters, secret.get());
 

@@ -92,34 +92,6 @@ struct ServeBindData : TableFunctionData {
 	bool create_secret;
 };
 
-//! Returns the secret that supplies either/and the token and the address.
-unique_ptr<SecretEntry> FetchSecret(ClientContext &context, const ServeInfo &info,
-                                    const optional<QuackAddress> &address) {
-	if (info.token && info.secret) {
-		throw InvalidInputException("Cannot specify both token and secret.");
-	}
-	if (address) {
-		return QuackSecret::Find(context, info.secret, address->ToString());
-	}
-	// without an address the secret decides where we listen, if there is not more than one secret.
-	return QuackSecret::Find(context, info.secret, QuackAddress::DEFAULT_URI,
-	                         QuackSecret::DefaultLookup::ALLOW_SINGLE_SECRET);
-}
-
-//! Determine if we use the address from user input, a secret, or the default.
-QuackAddress ListenAddress(const optional<QuackAddress> &address, optional_ptr<const SecretEntry> secret) {
-	if (address) {
-		return *address;
-	}
-
-	string endpoint;
-	if (secret && QuackSecret::TryGetEndpoint(*secret, endpoint)) {
-		return QuackAddress(endpoint);
-	}
-
-	return QuackAddress(QuackAddress::DEFAULT_URI);
-}
-
 QuackServerTlsConfig ServeTls(ClientContext &context, const ServeInfo &info, const QuackAddress &address) {
 	if (info.ssl_cert_file.empty() != info.ssl_key_file.empty()) {
 		throw InvalidInputException("ssl_cert_file and ssl_key_file must be specified together");
@@ -170,8 +142,12 @@ unique_ptr<FunctionData> ServeBind(ClientContext &context, TableFunctionBindInpu
 		info.ParseServeParameters(key, value);
 	}
 
-	auto secret = FetchSecret(context, info, address);
-	address = ListenAddress(address, secret.get());
+	if (info.token && info.secret) {
+		throw InvalidInputException("Cannot specify both token and secret.");
+	}
+	// the secret that supplies the token, and the address to listen on if none was passed
+	unique_ptr<SecretEntry> secret;
+	address = QuackSecret::Resolve(context, address, info.secret, secret);
 	auto tls = ServeTls(context, info, *address);
 	auto token = ResolveToken(context, info, secret.get());
 
@@ -332,7 +308,7 @@ void ActiveConnections(ClientContext &context, TableFunctionInput &input, DataCh
 		                                                        : Value(connection.client_id_hash));
 		output.data[5].Append(connection.cached_rows.IsValid()
 		                          ? Value::BIGINT(NumericCast<int64_t>(connection.cached_rows.GetIndex()))
-								  : Value(LogicalType::BIGINT));
+		                          : Value(LogicalType::BIGINT));
 		output.data[6].Append(idle ? Value(LogicalType::TIMESTAMP) : Value::TIMESTAMP(connection.query_started_at));
 	}
 }

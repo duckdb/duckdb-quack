@@ -5,9 +5,10 @@
 
 namespace duckdb {
 
-//! The only quack secret in the catalog, if there is exactly one - with nothing else to go on, that is
-//! the default secret. Ambiguity is not an error: the caller then falls back to its own defaults.
-static unique_ptr<SecretEntry> FindSingleSecret(ClientContext &context, CatalogTransaction transaction) {
+namespace {
+
+//! Fetch the quack secret from the catalog, if it does not exist or if there are more do not return anything.
+unique_ptr<SecretEntry> FindSingleSecret(ClientContext &context, CatalogTransaction transaction) {
 	unique_ptr<SecretEntry> result;
 	for (auto &entry : SecretManager::Get(context).AllSecrets(transaction)) {
 		if (entry.secret->GetType() != QuackSecret::TYPE) {
@@ -21,19 +22,17 @@ static unique_ptr<SecretEntry> FindSingleSecret(ClientContext &context, CatalogT
 	return result;
 }
 
-unique_ptr<SecretEntry> QuackSecret::Find(ClientContext &context, optional_ptr<const Value> secret_name,
-                                          const string &path, DefaultLookup default_lookup) {
+//! The secret that was named, else the one whose scope best matches `path`. Returns nullptr when no secret
+//! matches, which is only possible without a name.
+unique_ptr<SecretEntry> Find(ClientContext &context, optional_ptr<const Value> secret_name, const string &path) {
 	auto &secret_manager = SecretManager::Get(context);
 	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
 	if (!secret_name) {
-		auto match = secret_manager.LookupSecret(transaction, path, TYPE);
-		if (match.HasMatch()) {
-			return std::move(match.secret_entry);
+		auto match = secret_manager.LookupSecret(transaction, path, QuackSecret::TYPE);
+		if (!match.HasMatch()) {
+			return nullptr;
 		}
-		if (default_lookup == DefaultLookup::ALLOW_SINGLE_SECRET) {
-			return FindSingleSecret(context, transaction);
-		}
-		return nullptr;
+		return std::move(match.secret_entry);
 	}
 	if (secret_name->IsNull()) {
 		throw InvalidInputException("secret cannot be NULL");
@@ -46,35 +45,58 @@ unique_ptr<SecretEntry> QuackSecret::Find(ClientContext &context, optional_ptr<c
 	if (!entry) {
 		throw InvalidInputException("Secret with name \"%s\" not found", name);
 	}
-	if (entry->secret->GetType() != TYPE) {
+	if (entry->secret->GetType() != QuackSecret::TYPE) {
 		throw InvalidInputException("Secret \"%s\" has type \"%s\" - a secret of type \"quack\" is required", name,
 		                            entry->secret->GetType().GetIdentifierName());
 	}
 	return entry;
 }
 
-bool QuackSecret::TryGetEndpoint(const SecretEntry &entry, string &result) {
-	optional<QuackAddress> endpoint;
+//! Returns the address scoped to the secret. If there are multiple scopes, or the scope is a catch-all return nothing.
+optional<QuackAddress> ScopeAddress(const SecretEntry &entry) {
+	optional<QuackAddress> result;
 	for (auto &scope : entry.secret->GetScope()) {
 		auto trimmed = scope;
 		StringUtil::Trim(trimmed);
 		if (trimmed.empty() || trimmed == "quack:" || trimmed == "quack://") {
-			// catch-all scope: it matches every server, so it points at none
 			continue;
 		}
 		QuackAddress scope_address(trimmed);
-		if (endpoint && !(scope_address == *endpoint)) {
+		if (result && !(scope_address == *result)) {
 			throw InvalidInputException("Secret \"%s\" is scoped to multiple endpoints (%s and %s) - specify the URI "
 			                            "explicitly to choose one",
-			                            entry.secret->GetName().GetIdentifierName(), endpoint->ToString(),
+			                            entry.secret->GetName().GetIdentifierName(), result->ToString(),
 			                            scope_address.ToString());
 		}
-		endpoint = scope_address;
+		result = scope_address;
 	}
-	if (endpoint) {
-		result = endpoint->ToString();
+	return result;
+}
+
+} // namespace
+
+QuackAddress QuackSecret::Resolve(ClientContext &context, const optional<QuackAddress> &address,
+                                  optional_ptr<const Value> secret_name, unique_ptr<SecretEntry> &secret) {
+	if (address) {
+		secret = Find(context, secret_name, address->ToString());
+		return *address;
 	}
-	return endpoint.has_value();
+
+	QuackAddress default_address(QuackAddress::DEFAULT_URI);
+	secret = Find(context, secret_name, default_address.ToString());
+	if (!secret) {
+		// If we did not find a secret for the default scope, interpret a preexisting secret, if it is the only one.
+		secret = FindSingleSecret(context, CatalogTransaction::GetSystemCatalogTransaction(context));
+	}
+	if (!secret) {
+		return default_address;
+	}
+
+	auto scope_address = ScopeAddress(*secret);
+	if (!scope_address) {
+		return default_address;
+	}
+	return *scope_address;
 }
 
 void QuackSecret::CreateDefault(ClientContext &context, const string &token) {

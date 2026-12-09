@@ -5,10 +5,7 @@
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 
-#include <openssl/encoder.h>
 #include <openssl/evp.h>
-#include <openssl/dh.h>
-#include <openssl/rsa.h>
 #include <openssl/x509.h>
 #include <openssl/pem.h>
 

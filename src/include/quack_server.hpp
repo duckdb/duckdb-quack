@@ -150,9 +150,6 @@ public:
 
 	string GenerateConnectionId();
 
-	//! Throw InvalidInputException if `token` doesn't meet requirements(currently, length >= 4)
-	static void ValidateToken(const string &token);
-
 	vector<QuackConnectionSnapshot> GetActiveConnectionSnap();
 
 	const string &Token() {
