@@ -74,8 +74,6 @@ optional<QuackAddress> ScopeAddress(const SecretEntry &entry) {
 }
 
 unique_ptr<BaseSecret> CreateQuackSecretFromConfig(ClientContext &, CreateSecretInput &input) {
-	// A secret is matched to an address by string prefix, so store every scope in the spelling of the address.
-	// This also fails here, and not at the first `ATTACH`, if a scope is not a quack address.
 	vector<string> scope;
 	for (auto &entry : input.scope) {
 		scope.push_back(QuackScope(entry).ToString());
@@ -83,15 +81,18 @@ unique_ptr<BaseSecret> CreateQuackSecretFromConfig(ClientContext &, CreateSecret
 	if (scope.empty()) {
 		scope.emplace_back(QuackScope::ALL_SERVERS);
 	}
+
 	auto secret = make_uniq<KeyValueSecret>(scope, input.type, input.provider, input.name);
-	for (auto &key : {"token", "extra_http_headers"}) {
-		secret->TrySetValue(key, input);
+	for (auto &key : {"token", "extra_http_headers", "ssl_fingerprint"}) {
+		if (secret->TrySetValue(key, input) && secret->secret_map[key].IsNull()) {
+			secret->secret_map.erase(key);
+		}
 	}
 
 	// normalize the fingerprint here so we fail during `CREATE SECRET`
-	if (secret->TrySetValue("ssl_fingerprint", input)) {
-		auto &fingerprint = secret->secret_map["ssl_fingerprint"];
-		fingerprint = QuackTls::NormalizeFingerprint(fingerprint.ToString());
+	Value fingerprint;
+	if (secret->TryGetValue("ssl_fingerprint", fingerprint)) {
+		secret->secret_map["ssl_fingerprint"] = QuackTls::NormalizeFingerprint(fingerprint.ToString());
 	}
 
 	secret->redact_keys = {"token"};
