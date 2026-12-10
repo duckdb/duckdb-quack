@@ -221,3 +221,83 @@ query I
 select count(*) from glob('{TEST_DIR}/quack_home_half/.duckdb/extension_data/quack/*.pem');
 ----
 1
+
+# --- 8. ssl_cert_file and ssl_key_file serve over HTTPS on their own, also on localhost ---
+
+# localhost is served over plain HTTP by default ...
+statement ok
+set variable srv = (select {'uri': listen_uri, 'url': listen_url} from quack_serve('quack:localhost:0', token => 'ssltoken'));
+
+query I
+select getvariable('srv').url like 'http://localhost:%';
+----
+true
+
+statement ok
+call quack_stop(getvariable('srv').uri);
+
+# ... but not with key files: there is no need to pass disable_ssl => false as well
+statement ok
+set variable srv = (select {'uri': listen_uri, 'url': listen_url} from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem'));
+
+query I
+select getvariable('srv').url like 'https://localhost:%';
+----
+true
+
+query II
+select info['ssl'], info['ssl_fingerprint'] from quack_server_list();
+----
+true	2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA
+
+query I
+from quack_query(getvariable('srv').uri, 'select 9', token => 'ssltoken', ssl_fingerprint => '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+----
+9
+
+statement ok
+call quack_stop(getvariable('srv').uri);
+
+# a NULL disable_ssl counts as not passed
+statement ok
+set variable srv = (select {'uri': listen_uri, 'url': listen_url} from quack_serve('quack:localhost:0', token => 'ssltoken', disable_ssl => NULL, ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem'));
+
+query I
+select getvariable('srv').url like 'https://localhost:%';
+----
+true
+
+statement ok
+call quack_stop(getvariable('srv').uri);
+
+# key files and disable_ssl contradict each other
+statement error
+from quack_serve('quack:localhost:0', token => 'ssltoken', disable_ssl => true, ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem');
+----
+ssl_cert_file and ssl_key_file serve over HTTPS and cannot be combined with disable_ssl
+
+# the two files come as a pair, and both have to exist
+statement error
+from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/server.pem');
+----
+ssl_cert_file and ssl_key_file must be specified together
+
+statement error
+from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_key_file => 'test/certs/private_key.pem');
+----
+ssl_cert_file and ssl_key_file must be specified together
+
+statement error
+from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/no_such_file.pem', ssl_key_file => 'test/certs/private_key.pem');
+----
+Certificate file "test/certs/no_such_file.pem" does not exist
+
+statement error
+from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/no_such_file.pem');
+----
+Certificate file "test/certs/no_such_file.pem" does not exist
+
+query I
+select count(*) from quack_server_list();
+----
+0
