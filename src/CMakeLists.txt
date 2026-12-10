@@ -1,5 +1,4 @@
 add_subdirectory(storage)
-# add_subdirectory(catalog)
 add_subdirectory(client)
 add_subdirectory(common)
 add_subdirectory(server)

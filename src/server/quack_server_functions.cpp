@@ -1,4 +1,3 @@
-
 #include "common/quack_address.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -20,7 +19,6 @@
 #include "quack_storage.hpp"
 #include "server/quack_listen_options.hpp"
 #include "server/quack_server_tls.hpp"
-#include <filesystem>
 #include <utility>
 #include "server/quack_server_functions.hpp"
 
@@ -67,19 +65,20 @@ struct ServeInfo {
 		}
 	}
 
-	//!
+	//! Listening on anything but this machine has to be asked for.
 	bool allow_other_hostname = false;
-	//!
+	//! Unset means: decide by the address and the key files.
 	optional<bool> disable_ssl;
-	//!
+	//! The certificate and its private key to serve over HTTPS with. They come as a pair; empty means the
+	//! default pair, which is generated if it does not exist.
 	string ssl_cert_file;
-	//!
 	string ssl_key_file;
-	//!
+	//! Unset means: the token of the secret, else a random one.
 	optional<string> token;
-	//!
+	//! The name of the secret that supplies the token, and the address if none was passed.
 	optional_ptr<const Value> secret;
-	//!
+	//! Persist the token as the default secret if no secret was named or found, so that the next server and
+	//! the clients find it.
 	bool create_secret_if_not_exists = false;
 };
 
@@ -109,16 +108,6 @@ QuackServerTlsConfig ServeTls(ClientContext &context, const ServeInfo &info, con
 	return ssl ? QuackServerTlsConfig::DefaultCertificate() : QuackServerTlsConfig::Disabled();
 }
 
-string ResolveToken(ClientContext &context, const ServeInfo &info, optional_ptr<const SecretEntry> secret) {
-	if (info.token) {
-		return *info.token;
-	}
-	if (secret) {
-		return QuackSecret::GetToken(*secret);
-	}
-	return QuackRandomToken(*context.db);
-}
-
 unique_ptr<FunctionData> ServeBind(ClientContext &context, TableFunctionBindInput &input,
                                    vector<LogicalType> &return_types, vector<Identifier> &names) {
 #ifdef __EMSCRIPTEN__
@@ -142,14 +131,14 @@ unique_ptr<FunctionData> ServeBind(ClientContext &context, TableFunctionBindInpu
 		info.ParseServeParameters(key, value);
 	}
 
-	if (info.token && info.secret) {
-		throw InvalidInputException("Cannot specify both token and secret.");
-	}
 	// the secret that supplies the token, and the address to listen on if none was passed
 	unique_ptr<SecretEntry> secret;
 	address = QuackSecret::Resolve(context, address, info.secret, secret);
+	string token;
+	if (!QuackSecret::TryResolveToken(info.token, info.secret, secret.get(), token)) {
+		token = QuackRandomToken(*context.db);
+	}
 	auto tls = ServeTls(context, info, *address);
-	auto token = ResolveToken(context, info, secret.get());
 
 	QuackListenOptions options(std::move(*address), std::move(token), std::move(tls), info.allow_other_hostname);
 	auto create_secret = info.create_secret_if_not_exists && !info.secret && !secret;

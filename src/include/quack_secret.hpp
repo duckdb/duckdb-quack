@@ -40,6 +40,10 @@ public:
 	//! secret scoped to nothing more specific than `quack:` matches every server, so it names none.
 	static QuackAddress Resolve(ClientContext &context, const optional<QuackAddress> &address,
 	                            optional_ptr<const Value> secret_name, unique_ptr<SecretEntry> &secret);
+	//! The token to use: the one that was passed, else the one of the secret. Returns false if there is
+	//! neither, which is for the caller to handle.
+	static bool TryResolveToken(const optional<string> &token, optional_ptr<const Value> secret_name,
+	                            optional_ptr<const SecretEntry> secret, string &result);
 	//! The token stored in the secret - throws when the secret does not carry one
 	static string GetToken(const SecretEntry &entry);
 	//! The pinned server certificate fingerprint stored in the secret, if any

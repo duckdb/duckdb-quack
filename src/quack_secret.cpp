@@ -36,9 +36,6 @@ unique_ptr<SecretEntry> Find(ClientContext &context, optional_ptr<const Value> s
 		}
 		return std::move(match.secret_entry);
 	}
-	if (secret_name->IsNull()) {
-		throw InvalidInputException("secret cannot be NULL");
-	}
 	auto name = secret_name->GetValue<string>();
 	if (name.empty()) {
 		throw InvalidInputException("secret cannot be empty");
@@ -150,6 +147,22 @@ void QuackSecret::CreateDefault(ClientContext &context, const string &token) {
 	// the secret is a convenience, so a name that is already taken is not worth failing the server over
 	input.on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
 	SecretManager::Get(context).CreateSecret(context, input);
+}
+
+bool QuackSecret::TryResolveToken(const optional<string> &token, optional_ptr<const Value> secret_name,
+                                  optional_ptr<const SecretEntry> secret, string &result) {
+	if (token && secret_name) {
+		throw InvalidInputException("Cannot specify both token and secret - the secret supplies the token");
+	}
+	if (token) {
+		result = *token;
+		return true;
+	}
+	if (secret) {
+		result = GetToken(*secret);
+		return true;
+	}
+	return false;
 }
 
 string QuackSecret::GetToken(const SecretEntry &entry) {

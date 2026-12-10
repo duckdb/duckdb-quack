@@ -52,16 +52,6 @@ QuackClientEndpoint QuackClientEndpoint::PinnedTls(QuackAddress address, const s
 
 namespace {
 
-string ResolveToken(const QuackClientParameters &parameters, optional_ptr<const SecretEntry> secret) {
-	if (parameters.token) {
-		return *parameters.token;
-	}
-	if (secret) {
-		return QuackSecret::GetToken(*secret);
-	}
-	throw InvalidInputException("Could not find a Quack authentication token");
-}
-
 //! Empty when no certificate is pinned.
 string ResolveSslFingerprint(const QuackClientParameters &parameters, optional_ptr<const SecretEntry> secret) {
 	string result;
@@ -77,13 +67,12 @@ string ResolveSslFingerprint(const QuackClientParameters &parameters, optional_p
 
 QuackClientEndpoint QuackClientEndpoint::Resolve(ClientContext &context, const optional<QuackAddress> &passed_address,
                                                  const QuackClientParameters &parameters, string &token) {
-	if (parameters.token && parameters.secret) {
-		throw InvalidInputException("Cannot specify both token and secret - the secret supplies the token");
-	}
 	// the one secret that supplies whatever was not passed, and the address to connect to if none was passed
 	unique_ptr<SecretEntry> secret;
 	auto address = QuackSecret::Resolve(context, passed_address, parameters.secret, secret);
-	token = ResolveToken(parameters, secret.get());
+	if (!QuackSecret::TryResolveToken(parameters.token, parameters.secret, secret.get(), token)) {
+		throw InvalidInputException("Could not find a Quack authentication token");
+	}
 	auto ssl_fingerprint = ResolveSslFingerprint(parameters, secret.get());
 	// from the same secret as the token and the pin: the token of one secret must not travel with the headers
 	// of another

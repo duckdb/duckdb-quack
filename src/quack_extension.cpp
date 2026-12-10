@@ -1,5 +1,3 @@
-#include "common/quack_common_functions.hpp"
-#include "server/quack_server_functions.hpp"
 #define DUCKDB_EXTENSION_MAIN
 
 #include <cstdlib>
@@ -15,6 +13,8 @@
 #include "duckdb/storage/storage_extension.hpp"
 #include "storage/quack_optimizer.hpp"
 
+#include "common/quack_common_functions.hpp"
+#include "server/quack_server_functions.hpp"
 #include "storage/quack_catalog.hpp"
 #include "quack_clear_cache.hpp"
 #include "quack_client.hpp"

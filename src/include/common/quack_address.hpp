@@ -40,11 +40,12 @@ public:
 	bool IPv6() const {
 		return ipv6;
 	}
-	//!
+	//! Whether the host is this machine: `localhost`, `127.0.0.1` or `::1`.
 	bool IsLocal() const;
-	//!
+	//! The URL the server listens on and the client sends its requests to, e.g. `https://localhost:9494`.
 	string HttpUrl(bool ssl) const;
-	//!
+	//! The canonical spelling: `quack:host:port` in lower case, with an IPv6 host in brackets. This is the
+	//! spelling that is shown, and the one a secret is looked up by.
 	string ToString() const;
 
 private:
