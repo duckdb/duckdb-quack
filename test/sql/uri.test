@@ -73,6 +73,29 @@ select unnest(quack_uri_parser('quack://my-quack-host:9494', false));
 my-quack-host	9494	false	false	http://my-quack-host:9494
 
 
+# the scheme and the host are case-insensitive, and whitespace around the URI is ignored
+query IIIII
+select unnest(quack_uri_parser('  QUACK://LocalHost:1234  ', false));
+----
+localhost	1234	false	false	http://localhost:1234
+
+# the port: any number of digits, as long as the value fits
+query IIIII
+select unnest(quack_uri_parser('quack:localhost:0', false));
+----
+localhost	0	false	false	http://localhost:0
+
+query IIIII
+select unnest(quack_uri_parser('quack:localhost:65535', false));
+----
+localhost	65535	false	false	http://localhost:65535
+
+query IIIII
+select unnest(quack_uri_parser('quack:localhost:009494', false));
+----
+localhost	9494	false	false	http://localhost:9494
+
+
 #failure cases
 
 statement error
@@ -114,3 +137,124 @@ statement error
 select unnest(quack_uri_parser('quack:[::1', true));
 ----
 Invalid IPv6 URL
+
+# --- the port is a number between 0 and 65535 and nothing else ---
+
+statement error
+select unnest(quack_uri_parser('quack:localhost:65536', true));
+----
+Invalid Port "65536"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost:99999999999999999999', true));
+----
+Invalid Port "99999999999999999999"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost:-1', true));
+----
+Invalid Port "-1"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost:+80', true));
+----
+Invalid Port "+80"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost: 80', true));
+----
+Invalid Port " 80"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost:0junk', true));
+----
+Invalid Port "0junk"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost:0x50', true));
+----
+Invalid Port "0x50"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost:9494/x', true));
+----
+Invalid Port "9494/x"
+
+statement error
+select unnest(quack_uri_parser('quack:[::1]:1:2', true));
+----
+Invalid Port "1:2"
+
+# --- nothing but a port may follow the host ---
+
+statement error
+select unnest(quack_uri_parser('quack:[::1]x', true));
+----
+unexpected "x" after the host
+
+statement error
+select unnest(quack_uri_parser('quack:[::1]x:1', true));
+----
+unexpected "x:1" after the host
+
+statement error
+select unnest(quack_uri_parser('quack:[::1]]', true));
+----
+unexpected "]" after the host
+
+# --- the host is a name or an address: no path, query, fragment, user or whitespace ---
+
+statement error
+select unnest(quack_uri_parser('quack::9494', true));
+----
+Missing hostname
+
+statement error
+select unnest(quack_uri_parser('quack:[]:9494', true));
+----
+Missing hostname
+
+statement error
+select unnest(quack_uri_parser('quack:localhost/x', true));
+----
+Invalid hostname "localhost/x"
+
+statement error
+select unnest(quack_uri_parser('quack://localhost/', true));
+----
+Invalid hostname "localhost/"
+
+statement error
+select unnest(quack_uri_parser('quack:///localhost', true));
+----
+Invalid hostname "/localhost"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost?x=1', true));
+----
+Invalid hostname "localhost?x=1"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost#x', true));
+----
+Invalid hostname "localhost#x"
+
+statement error
+select unnest(quack_uri_parser('quack:user@localhost', true));
+----
+Invalid hostname "user@localhost"
+
+statement error
+select unnest(quack_uri_parser('quack:local host', true));
+----
+Invalid hostname "local host"
+
+statement error
+select unnest(quack_uri_parser('quack: localhost', true));
+----
+Invalid hostname " localhost"
+
+statement error
+select unnest(quack_uri_parser('quack:[local host]:9494', true));
+----
+Invalid hostname "local host"

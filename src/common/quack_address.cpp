@@ -25,16 +25,29 @@ string TakeUntil(string &input, char delimiter) {
 	return result;
 }
 
-//! Parses a port number: decimal digits only, between 0 and 65535.
-uint16_t ParsePort(const string &input) {
-	auto digits_only = !input.empty() && input.find_first_not_of("0123456789") == string::npos;
-	if (digits_only && input.size() <= 5) {
-		auto value = std::stoi(input);
-		if (value <= NumericLimits<uint16_t>::Maximum()) {
-			return static_cast<uint16_t>(value);
+//! A port number: decimal digits only, with a value between 0 and 65535.
+bool TryParsePort(const string &input, uint16_t &result) {
+	uint32_t port = 0;
+	for (auto c : input) {
+		if (!StringUtil::CharacterIsDigit(c)) {
+			return false;
+		}
+		// checked at every digit, so that the value cannot overflow however many digits there are
+		port = port * 10 + static_cast<uint32_t>(c - '0');
+		if (port > NumericLimits<uint16_t>::Maximum()) {
+			return false;
 		}
 	}
-	throw InvalidInputException("Invalid Port \"%s\" - must be a number between 0 and 65535", input);
+	result = static_cast<uint16_t>(port);
+	return !input.empty();
+}
+
+uint16_t ParsePort(const string &input) {
+	uint16_t port;
+	if (!TryParsePort(input, port)) {
+		throw InvalidInputException("Invalid Port \"%s\" - must be a number between 0 and 65535", input);
+	}
+	return port;
 }
 
 //! A `quack:` URI taken apart.
