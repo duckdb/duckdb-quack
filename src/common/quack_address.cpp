@@ -37,9 +37,15 @@ uint16_t ParsePort(const string &input) {
 	throw InvalidInputException("Invalid Port \"%s\" - must be a number between 0 and 65535", input);
 }
 
-} // namespace
+//! A `quack:` URI taken apart.
+struct ParsedUri {
+	bool ipv6 = false;
+	string host;
+	//! Empty if the URI names no port.
+	optional<uint16_t> port;
+};
 
-QuackAddress::QuackAddress(const string &uri_p) {
+ParsedUri ParseUri(const string &uri_p) {
 	auto uri = StringUtil::Lower(uri_p);
 	StringUtil::Trim(uri);
 
@@ -47,23 +53,39 @@ QuackAddress::QuackAddress(const string &uri_p) {
 		throw InvalidInputException("Invalid DuckDB Quack RPC URI, needs to start with 'quack:'");
 	}
 
-	ipv6 = Take(uri, "[");
-	host = TakeUntil(uri, ipv6 ? ']' : ':');
-	if (ipv6 && !Take(uri, "]")) {
+	ParsedUri result;
+	result.ipv6 = Take(uri, "[");
+	result.host = TakeUntil(uri, result.ipv6 ? ']' : ':');
+	if (result.ipv6 && !Take(uri, "]")) {
 		throw InvalidInputException("Invalid IPv6 URL, missing ']'");
 	}
-	if (host.empty()) {
+	if (result.host.empty()) {
 		throw InvalidInputException("Missing hostname");
 	}
-	if (host.find_first_of("/?#@[] \t") != string::npos) {
-		throw InvalidInputException("Invalid hostname \"%s\"", host);
+	if (result.host.find_first_of("/?#@[] \t") != string::npos) {
+		throw InvalidInputException("Invalid hostname \"%s\"", result.host);
 	}
 
 	if (Take(uri, ":")) {
-		port = ParsePort(uri);
+		result.port = ParsePort(uri);
 	} else if (!uri.empty()) {
 		throw InvalidInputException("Invalid Quack URI \"%s\": unexpected \"%s\" after the host", uri_p, uri);
 	}
+	return result;
+}
+
+//! The host the way it is written in a URI.
+string UriHost(bool ipv6, const string &host) {
+	return ipv6 ? "[" + host + "]" : host;
+}
+
+} // namespace
+
+QuackAddress::QuackAddress(const string &uri) {
+	auto parsed = ParseUri(uri);
+	ipv6 = parsed.ipv6;
+	host = std::move(parsed.host);
+	port = parsed.port.value_or(DEFAULT_PORT);
 }
 
 bool QuackAddress::operator==(const QuackAddress &other) const {
@@ -81,11 +103,35 @@ bool QuackAddress::IsLocal() const {
 }
 
 string QuackAddress::HttpUrl(bool ssl) const {
-	return StringUtil::Format("http%s://%s:%d", ssl ? "s" : "", ipv6 ? "[" + host + "]" : host, port);
+	return StringUtil::Format("http%s://%s:%d", ssl ? "s" : "", UriHost(ipv6, host), port);
 }
 
 string QuackAddress::ToString() const {
-	return "quack:" + (ipv6 ? "[" + host + "]" : host) + ":" + std::to_string(port);
+	return "quack:" + UriHost(ipv6, host) + ":" + std::to_string(port);
+}
+
+QuackScope::QuackScope(const string &scope_p) : canonical(ALL_SERVERS) {
+	auto scope = StringUtil::Lower(scope_p);
+	StringUtil::Trim(scope);
+	if (scope.empty() || scope == "quack:" || scope == "quack://") {
+		return;
+	}
+	auto parsed = ParseUri(scope_p);
+	canonical += UriHost(parsed.ipv6, parsed.host);
+	if (parsed.port) {
+		canonical += ":" + std::to_string(*parsed.port);
+	}
+}
+
+optional<QuackAddress> QuackScope::Address() const {
+	if (canonical == ALL_SERVERS) {
+		return nullopt;
+	}
+	return QuackAddress(canonical);
+}
+
+const string &QuackScope::ToString() const {
+	return canonical;
 }
 
 } // namespace duckdb

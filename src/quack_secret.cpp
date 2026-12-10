@@ -58,17 +58,15 @@ unique_ptr<SecretEntry> Find(ClientContext &context, optional_ptr<const Value> s
 optional<QuackAddress> ScopeAddress(const SecretEntry &entry) {
 	optional<QuackAddress> result;
 	for (auto &scope : entry.secret->GetScope()) {
-		auto trimmed = scope;
-		StringUtil::Trim(trimmed);
-		if (trimmed.empty() || trimmed == "quack:" || trimmed == "quack://") {
+		auto scope_address = QuackScope(scope).Address();
+		if (!scope_address) {
 			continue;
 		}
-		QuackAddress scope_address(trimmed);
-		if (result && !(scope_address == *result)) {
+		if (result && !(*scope_address == *result)) {
 			throw InvalidInputException("Secret \"%s\" is scoped to multiple endpoints (%s and %s) - specify the URI "
 			                            "explicitly to choose one",
 			                            entry.secret->GetName().GetIdentifierName(), result->ToString(),
-			                            scope_address.ToString());
+			                            scope_address->ToString());
 		}
 		result = scope_address;
 	}
@@ -76,9 +74,14 @@ optional<QuackAddress> ScopeAddress(const SecretEntry &entry) {
 }
 
 unique_ptr<BaseSecret> CreateQuackSecretFromConfig(ClientContext &, CreateSecretInput &input) {
-	auto scope = input.scope;
+	// A secret is matched to an address by string prefix, so store every scope in the spelling of the address.
+	// This also fails here, and not at the first `ATTACH`, if a scope is not a quack address.
+	vector<string> scope;
+	for (auto &entry : input.scope) {
+		scope.push_back(QuackScope(entry).ToString());
+	}
 	if (scope.empty()) {
-		scope.emplace_back("quack:");
+		scope.emplace_back(QuackScope::ALL_SERVERS);
 	}
 	auto secret = make_uniq<KeyValueSecret>(scope, input.type, input.provider, input.name);
 	for (auto &key : {"token", "extra_http_headers"}) {
