@@ -5,8 +5,6 @@
 
 #include "quack_server.hpp"
 #include "quack_message.hpp"
-#include "quack_uri.hpp"
-#include "quack_ssl_key_generator.hpp"
 
 #include "httplib.hpp"
 
@@ -188,29 +186,15 @@ void HttpQuackServer::ListenThread(HttpQuackServer *server, const string &listen
 	}
 }
 
-HttpQuackServer::HttpQuackServer(ClientContext &context_p, const QuackUri &uri_p, const string &token_p,
-                                 const string &ssl_cert_file, const string &ssl_key_file)
-    : QuackServer(context_p, uri_p, token_p) {
-	if (uri_p.Ssl()) {
-		auto cert_file = ssl_cert_file;
-		auto key_file = ssl_key_file;
-		if (cert_file.empty()) {
-			auto &fs = FileSystem::GetFileSystem(context_p);
-			auto certificate_directory =
-			    SslKeyGenerator::GetDefaultCertificateDirectory(fs, context_p.GetContext().TryGetFileOpener().get());
-			cert_file = SslKeyGenerator::GetDefaultCertificateFile(fs, certificate_directory);
-			key_file = SslKeyGenerator::GetDefaultPrivateKeyFile(fs, certificate_directory);
-			if (!fs.FileExists(cert_file) || !fs.FileExists(key_file)) {
-				SslKeyGenerator::GenerateSslKeys(cert_file, key_file, "", SslKeyGenerator::DEFAULT_DAYS_VALID);
-				SslKeyGenerator::RestrictPermissions(key_file);
-			}
-		}
-		server = make_uniq<duckdb_httplib_openssl::SSLServer>(cert_file.c_str(), key_file.c_str());
+HttpQuackServer::HttpQuackServer(ClientContext &context_p, const QuackListenOptions &options)
+    : QuackServer(context_p, options) {
+	if (certificate) {
+		server =
+		    make_uniq<duckdb_httplib_openssl::SSLServer>(certificate->cert_file.c_str(), certificate->key_file.c_str());
 		if (!server->is_valid()) {
 			throw IOException("Failed to set up TLS for the DuckDB Quack RPC server from certificate %s and key %s",
-			                  cert_file, key_file);
+			                  certificate->cert_file, certificate->key_file);
 		}
-		ssl_fingerprint = SslKeyGenerator::CertificateFingerprint(cert_file);
 	} else {
 		server = make_uniq<duckdb_httplib_openssl::Server>();
 	}
@@ -275,29 +259,29 @@ HttpQuackServer::HttpQuackServer(ClientContext &context_p, const QuackUri &uri_p
 		}
 	});
 
+	auto listen_url = address.HttpUrl(TlsEnabled());
 	if (!server->is_valid()) {
-		throw IOException("Failed to instantiate DuckDB server at %s / %s", uri_p.Uri(), uri_p.Http());
+		throw IOException("Failed to instantiate DuckDB server at %s / %s", address.ToString(), listen_url);
 	}
 
 	bool success;
-	if (uri_p.Port() == 0) {
-		int actual_port = server->bind_to_any_port(uri_p.Host());
+	if (address.Port() == 0) {
+		int actual_port = server->bind_to_any_port(address.Host());
 		success = actual_port >= 0;
 		if (success) {
-			auto bound_port = NumericCast<uint16_t>(actual_port);
-			uri = QuackUri(uri_p, bound_port);
+			address = address.WithPort(NumericCast<uint16_t>(actual_port));
 		}
 	} else {
-		success = server->bind_to_port(uri_p.Host(), uri_p.Port());
+		success = server->bind_to_port(address.Host(), address.Port());
 	}
 	if (!success) {
 		throw IOException("Failed to bind DuckDB Quack RPC server to %s (address in use, permission denied, "
 		                  "or invalid host/port)",
-		                  uri_p.Http());
+		                  listen_url);
 	}
 
 	server_state = QuackServerState::WAITING_TO_START;
-	listen_threads.emplace_back(ListenThread, this, uri.Host(), uri.Port());
+	listen_threads.emplace_back(ListenThread, this, address.Host(), address.Port());
 }
 
 } // namespace duckdb

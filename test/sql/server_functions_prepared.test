@@ -1,0 +1,73 @@
+# name: test/sql/server_functions_prepared.test
+# description: the server functions run on every execution of a prepared statement, not only on the first
+# group: [sql]
+
+require quack
+
+require httpfs
+
+# --- quack_serve ---
+
+statement ok
+prepare serve as select listen_uri from quack_serve('quack:localhost:9601', token='abcd');
+
+query I
+execute serve;
+----
+quack:localhost:9601
+
+# the second execution tries to start the server again
+statement error
+execute serve;
+----
+Server already exists for quack:localhost:9601
+
+# --- quack_server_list ---
+
+statement ok
+prepare list_servers as select count(*) from quack_server_list();
+
+query I
+execute list_servers;
+----
+1
+
+query I
+execute list_servers;
+----
+1
+
+# --- quack_stop, which finds the server whichever way its address is written ---
+
+statement ok
+prepare stop_server as select status from quack_stop('quack://LOCALHOST:9601');
+
+query I
+execute stop_server;
+----
+Stopped listening on quack:localhost:9601
+
+query I
+execute stop_server;
+----
+No server found listening on quack:localhost:9601
+
+query I
+execute list_servers;
+----
+0
+
+# --- quack_generate_keys ---
+
+statement ok
+prepare generate_keys as select status like 'Key files generated in %', status like 'Key file(s) exist in %' from quack_generate_keys(directory => '{TEST_DIR}/quack_certs_prepared');
+
+query II
+execute generate_keys;
+----
+true	false
+
+query II
+execute generate_keys;
+----
+false	true

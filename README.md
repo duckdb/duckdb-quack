@@ -61,7 +61,7 @@ CALL quack_serve(secret = 's1');   -- listens on quack:localhost:9494 with token
 
 ```sql
 CREATE SECRET (TYPE quack, TOKEN 'super_secret');
-CALL quack_serve();                -- default secret, listens on quack:localhost
+CALL quack_serve();                -- default secret, listens on quack:localhost:9494
 ```
 
 If no secret matches and no `token` is given, `quack_serve` generates a random token and
@@ -87,10 +87,14 @@ CREATE SECRET s1 (TYPE quack, TOKEN 'super_secret', SCOPE 'quack:localhost:9494'
 ATTACH 'quack:' AS remote (TYPE quack, SECRET s1);   -- connects to quack:localhost:9494
 ```
 
-Without a `SECRET` name the default secret is used: the one whose scope matches the path, or - when
-the path names no host - the only `quack` secret there is. A path given explicitly always wins over
+Without a `SECRET` name the default secret is used: the one whose scope matches the path. When the
+path names no host, that is the secret matching the default address `quack:localhost:9494`, and if
+there is none, the only `quack` secret there is. A path given explicitly always wins over
 the scope of the secret, and a secret scoped to nothing more specific than `quack:` leaves the
 default host in place.
+
+A scope is `quack:` (every server, the default), `quack:host` (every port of that host) or
+`quack:host:port` (one server).
 
 We can also copy data from client to server:
 
@@ -107,7 +111,9 @@ FROM hello2;
 ## Development
 
 ### Managing dependencies
+
 DuckDB extensions uses VCPKG for dependency management. Enabling VCPKG via the provided makefile target:
+
 ```shell
 make setup-vcpkg
 export VCPKG_TOOLCHAIN_PATH=`pwd`/vcpkg/scripts/buildsystems/vcpkg.cmake

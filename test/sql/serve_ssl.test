@@ -159,3 +159,145 @@ query I
 select count(*) from quack_server_list();
 ----
 0
+
+# --- 7. half a certificate pair is an error: it is not completed, overwritten or served with ---
+
+# quack_generate_keys creates its directory, so the directory above it exists and holds no key files yet
+statement ok
+select * from quack_generate_keys(directory => '{TEST_DIR}/quack_only_cert/pair');
+
+statement ok
+copy (select content from read_blob('test/certs/server.pem')) to '{TEST_DIR}/quack_only_cert/server.pem' (format blob);
+
+statement error
+select * from quack_generate_keys(directory => '{TEST_DIR}/quack_only_cert');
+----
+server.pem" exists - remove it to generate a new pair
+
+# the file that was there is untouched, and no key was written next to it
+query II
+select count(*), any_value(content) = (select content from read_blob('test/certs/server.pem')) from read_blob('{TEST_DIR}/quack_only_cert/*.pem');
+----
+1	true
+
+# the same with only the private key
+statement ok
+select * from quack_generate_keys(directory => '{TEST_DIR}/quack_only_key/pair');
+
+statement ok
+copy (select content from read_blob('test/certs/private_key.pem')) to '{TEST_DIR}/quack_only_key/private_key.pem' (format blob);
+
+statement error
+select * from quack_generate_keys(directory => '{TEST_DIR}/quack_only_key');
+----
+private_key.pem" exists - remove it to generate a new pair
+
+query II
+select count(*), any_value(content) = (select content from read_blob('test/certs/private_key.pem')) from read_blob('{TEST_DIR}/quack_only_key/*.pem');
+----
+1	true
+
+# quack_serve finds its default pair the same way, so it does not start with half of one either
+statement ok
+select * from quack_generate_keys(directory => '{TEST_DIR}/quack_home_half/.duckdb/extension_data/quack/pair');
+
+statement ok
+copy (select content from read_blob('test/certs/server.pem')) to '{TEST_DIR}/quack_home_half/.duckdb/extension_data/quack/server.pem' (format blob);
+
+statement ok
+SET home_directory='{TEST_DIR}/quack_home_half';
+
+statement error
+from quack_serve('quack:127.0.0.1:0', disable_ssl => false, token => 'ssltoken');
+----
+Incomplete certificate pair
+
+query I
+select count(*) from quack_server_list();
+----
+0
+
+query I
+select count(*) from glob('{TEST_DIR}/quack_home_half/.duckdb/extension_data/quack/*.pem');
+----
+1
+
+# --- 8. ssl_cert_file and ssl_key_file serve over HTTPS on their own, also on localhost ---
+
+# localhost is served over plain HTTP by default ...
+statement ok
+set variable srv = (select {'uri': listen_uri, 'url': listen_url} from quack_serve('quack:localhost:0', token => 'ssltoken'));
+
+query I
+select getvariable('srv').url like 'http://localhost:%';
+----
+true
+
+statement ok
+call quack_stop(getvariable('srv').uri);
+
+# ... but not with key files: there is no need to pass disable_ssl => false as well
+statement ok
+set variable srv = (select {'uri': listen_uri, 'url': listen_url} from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem'));
+
+query I
+select getvariable('srv').url like 'https://localhost:%';
+----
+true
+
+query II
+select info['ssl'], info['ssl_fingerprint'] from quack_server_list();
+----
+true	2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA
+
+query I
+from quack_query(getvariable('srv').uri, 'select 9', token => 'ssltoken', ssl_fingerprint => '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+----
+9
+
+statement ok
+call quack_stop(getvariable('srv').uri);
+
+# a NULL disable_ssl counts as not passed
+statement ok
+set variable srv = (select {'uri': listen_uri, 'url': listen_url} from quack_serve('quack:localhost:0', token => 'ssltoken', disable_ssl => NULL, ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem'));
+
+query I
+select getvariable('srv').url like 'https://localhost:%';
+----
+true
+
+statement ok
+call quack_stop(getvariable('srv').uri);
+
+# key files and disable_ssl contradict each other
+statement error
+from quack_serve('quack:localhost:0', token => 'ssltoken', disable_ssl => true, ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem');
+----
+ssl_cert_file and ssl_key_file serve over HTTPS and cannot be combined with disable_ssl
+
+# the two files come as a pair, and both have to exist
+statement error
+from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/server.pem');
+----
+ssl_cert_file and ssl_key_file must be specified together
+
+statement error
+from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_key_file => 'test/certs/private_key.pem');
+----
+ssl_cert_file and ssl_key_file must be specified together
+
+statement error
+from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/no_such_file.pem', ssl_key_file => 'test/certs/private_key.pem');
+----
+Certificate file "test/certs/no_such_file.pem" does not exist
+
+statement error
+from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/no_such_file.pem');
+----
+Certificate file "test/certs/no_such_file.pem" does not exist
+
+query I
+select count(*) from quack_server_list();
+----
+0
