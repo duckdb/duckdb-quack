@@ -9,6 +9,7 @@
 #pragma once
 
 #include "common/quack_address.hpp"
+#include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 
@@ -23,33 +24,35 @@ struct QuackClientParameters {
 	void ParseOption(const Identifier &name, const Value &value);
 
 	optional<string> token;
-	//! The name of the secret that supplies the token and the certificate pin.
+	//! The name of the secret that supplies the token, the certificate pin and the extra HTTP headers.
 	optional_ptr<const Value> secret;
 	//! Unset means: decide by the address and the certificate pin.
 	optional<bool> disable_ssl;
 	optional<string> ssl_fingerprint;
 };
 
-//! Where and how a client connects: the address of the server, whether to use TLS, and the one server
-//! certificate to trust if the client pins one.
+//! Where and how a client connects to a Quack server.
 class QuackClientEndpoint {
 public:
 	//! No encryption.
-	static QuackClientEndpoint Plain(QuackAddress address);
+	static QuackClientEndpoint Plain(QuackAddress address, case_insensitive_map_t<string> extra_http_headers);
 	//! TLS, with the server certificate verified against the certificate authorities.
-	static QuackClientEndpoint Tls(QuackAddress address);
+	static QuackClientEndpoint Tls(QuackAddress address, case_insensitive_map_t<string> extra_http_headers);
 	//! TLS, trusting only the server certificate with this SHA-256 fingerprint.
-	static QuackClientEndpoint PinnedTls(QuackAddress address, const string &ssl_fingerprint);
+	static QuackClientEndpoint PinnedTls(QuackAddress address, const string &ssl_fingerprint,
+	                                     case_insensitive_map_t<string> extra_http_headers);
 
 	//! The endpoint to connect to and the token to connect with. What was passed wins; whatever was not passed
-	//! comes from one secret: the one that was named, else the one scoped to the address. `address` is unset
-	//! when no host was given (`ATTACH 'quack:'`); the default secret then decides where to connect.
+	//! comes from one secret: the one that was named, else the one scoped to the address. The extra HTTP
+	//! headers cannot be passed, so they always come from that secret. `address` is unset when no host was
+	//! given (`ATTACH 'quack:'`); the default secret then decides where to connect.
 	static QuackClientEndpoint Resolve(ClientContext &context, const optional<QuackAddress> &address,
 	                                   const QuackClientParameters &parameters, string &token);
 
 public:
 	bool operator==(const QuackClientEndpoint &other) const {
-		return address == other.address && ssl == other.ssl && ssl_fingerprint == other.ssl_fingerprint;
+		return address == other.address && ssl == other.ssl && ssl_fingerprint == other.ssl_fingerprint &&
+		       extra_http_headers == other.extra_http_headers;
 	}
 
 	const QuackAddress &Address() const {
@@ -63,17 +66,23 @@ public:
 	const string &SslFingerprint() const {
 		return ssl_fingerprint;
 	}
+	//! Sent with every HTTP request to the server, e.g. for a proxy or gateway in front of it.
+	const case_insensitive_map_t<string> &ExtraHttpHeaders() const {
+		return extra_http_headers;
+	}
 	string HttpUrl() const {
 		return address.HttpUrl(ssl);
 	}
 
 private:
-	QuackClientEndpoint(QuackAddress address_p, bool ssl_p, string ssl_fingerprint_p);
+	QuackClientEndpoint(QuackAddress address_p, bool ssl_p, string ssl_fingerprint_p,
+	                    case_insensitive_map_t<string> extra_http_headers_p);
 
 private:
 	QuackAddress address;
 	bool ssl;
 	string ssl_fingerprint;
+	case_insensitive_map_t<string> extra_http_headers;
 };
 
 } // namespace duckdb

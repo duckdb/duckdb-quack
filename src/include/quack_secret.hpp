@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
@@ -43,6 +44,8 @@ public:
 	static string GetToken(const SecretEntry &entry);
 	//! The pinned server certificate fingerprint stored in the secret, if any
 	static bool TryGetSslFingerprint(const SecretEntry &entry, string &result);
+	//! The EXTRA_HTTP_HEADERS stored in the secret; empty when it has none
+	static case_insensitive_map_t<string> GetExtraHttpHeaders(const SecretEntry &entry);
 	//! Persist `token` as the default quack secret, so later sessions and clients pick it up without being
 	//! told the token. Does nothing when a secret of that name already exists.
 	static void CreateDefault(ClientContext &context, const string &token);

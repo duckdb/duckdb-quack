@@ -200,8 +200,7 @@ private:
 
 private:
 	unique_ptr<HTTPParams> http_params;
-	//! Extra HTTP headers resolved once from the `quack` secret (EXTRA_HTTP_HEADERS),
-	//! injected into every request. Loaded lazily alongside http_params.
+	//! The extra HTTP headers of the endpoint, sent with every request.
 	HTTPHeaders extra_headers;
 	//! Persistent keep-alive HTTP client: reused across requests so the TCP connection (and its
 	//! warm congestion window) survives between POSTs; replaced by the retry path on dead sockets.

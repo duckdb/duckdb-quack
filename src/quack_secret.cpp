@@ -168,4 +168,18 @@ bool QuackSecret::TryGetSslFingerprint(const SecretEntry &entry, string &result)
 	return !result.empty();
 }
 
+case_insensitive_map_t<string> QuackSecret::GetExtraHttpHeaders(const SecretEntry &entry) {
+	auto &kv_secret = dynamic_cast<const KeyValueSecret &>(*entry.secret);
+	case_insensitive_map_t<string> result;
+	Value headers_value;
+	if (!kv_secret.TryGetValue("extra_http_headers", headers_value) || headers_value.IsNull()) {
+		return result;
+	}
+	for (auto &header : MapValue::GetChildren(headers_value)) {
+		auto &kv = StructValue::GetChildren(header);
+		result.insert(make_pair(kv[0].ToString(), kv[1].ToString()));
+	}
+	return result;
+}
+
 } // namespace duckdb

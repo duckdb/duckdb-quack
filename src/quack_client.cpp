@@ -1,10 +1,8 @@
-#include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/random_engine.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension_helper.hpp"
-#include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 
 #include <openssl/ssl.h>
@@ -19,29 +17,6 @@ namespace duckdb {
 static milliseconds HeartbeatInterval(idx_t heartbeat_timeout_seconds, RandomEngine &random) {
 	auto interval_ms = heartbeat_timeout_seconds * 1000 / 3;
 	return milliseconds(static_cast<int64_t>(interval_ms * random.NextRandom(0.8, 1.2)));
-}
-
-//! Resolve the optional EXTRA_HTTP_HEADERS from the `quack` secret scoped to this address and add them
-//! to `headers`. Silently does nothing when no matching secret / header map is present.
-static void LoadExtraHttpHeaders(optional_ptr<ClientContext> context, DatabaseInstance &db, const QuackAddress &address,
-                                 HTTPHeaders &headers) {
-	auto &secret_manager = SecretManager::Get(db);
-	auto transaction = context ? CatalogTransaction::GetSystemCatalogTransaction(*context)
-	                           : CatalogTransaction::GetSystemTransaction(db);
-	// by the canonical form, as for the token: the scope match must not depend on how the address was written
-	auto match = secret_manager.LookupSecret(transaction, address.ToString(), "quack");
-	if (!match.HasMatch()) {
-		return;
-	}
-	const auto &kv = dynamic_cast<const KeyValueSecret &>(*match.secret_entry->secret);
-	Value headers_value;
-	if (!kv.TryGetValue("extra_http_headers", headers_value) || headers_value.IsNull()) {
-		return;
-	}
-	for (const auto &entry : MapValue::GetChildren(headers_value)) {
-		const auto &kv_pair = StructValue::GetChildren(entry);
-		headers.Insert(kv_pair[0].ToString(), kv_pair[1].ToString());
-	}
 }
 
 void QuackClientConnection::CancelQuery(hugeint_t query_uuid) {
@@ -109,7 +84,11 @@ void QuackClient::LogRequest(Logger &logger, MessageType request_type, const str
 }
 
 HttpsQuackClient::HttpsQuackClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p)
-    : QuackClient(db, endpoint_p) {};
+    : QuackClient(db, endpoint_p) {
+	for (auto &header : endpoint.ExtraHttpHeaders()) {
+		extra_headers.Insert(header.first, header.second);
+	}
+}
 
 HttpsQuackClient::~HttpsQuackClient() {
 }
@@ -143,8 +122,6 @@ void HttpsQuackClient::EnsureHttpParams(optional_ptr<ClientContext> context) {
 		} else {
 			http_params = http_util.InitializeParameters(db, request_url);
 		}
-		// Resolve EXTRA_HTTP_HEADERS from the quack secret once; reused for every request on this client.
-		LoadExtraHttpHeaders(context, db, endpoint.Address(), extra_headers);
 	}
 	http_params->timeout = HTTP_TIMEOUT_SECONDS;
 	http_params->retries = 0;
@@ -222,6 +199,11 @@ PinnedHttpsQuackClient::PinnedHttpsQuackClient(DatabaseInstance &db, const Quack
 		return fingerprint == expected_fingerprint ? duckdb_httplib_openssl::SSLVerifierResponse::CertificateAccepted
 		                                           : duckdb_httplib_openssl::SSLVerifierResponse::CertificateRejected;
 	});
+	duckdb_httplib_openssl::Headers extra_headers;
+	for (auto &header : endpoint.ExtraHttpHeaders()) {
+		extra_headers.insert(header);
+	}
+	https_client->set_default_headers(std::move(extra_headers));
 	https_client->set_keep_alive(true);
 	https_client->set_tcp_nodelay(true);
 	// Same knob the httpfs transport honors, so a caller that raised http_timeout for long requests
