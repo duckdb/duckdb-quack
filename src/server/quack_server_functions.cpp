@@ -133,7 +133,7 @@ unique_ptr<FunctionData> ServeBind(ClientContext &context, TableFunctionBindInpu
 
 	// the secret that supplies the token, and the address to listen on if none was passed
 	unique_ptr<SecretEntry> secret;
-	address = QuackSecret::Resolve(context, address, info.secret, secret);
+	address = QuackSecret::Resolve(context, address, info.token, info.secret, secret);
 	string token;
 	if (!QuackSecret::TryResolveToken(info.token, info.secret, secret.get(), token)) {
 		token = QuackRandomToken(*context.db);

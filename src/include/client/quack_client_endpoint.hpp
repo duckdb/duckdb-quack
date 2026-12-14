@@ -45,7 +45,8 @@ public:
 	//! The endpoint to connect to and the token to connect with. What was passed wins; whatever was not passed
 	//! comes from one secret: the one that was named, else the one scoped to the address. The extra HTTP
 	//! headers cannot be passed, so they always come from that secret. `address` is unset when no host was
-	//! given (`ATTACH 'quack:'`); the default secret then decides where to connect.
+	//! given (`ATTACH 'quack:'`); the default secret then decides where to connect, unless a token was passed:
+	//! that goes to the default address.
 	static QuackClientEndpoint Resolve(ClientContext &context, const optional<QuackAddress> &address,
 	                                   const QuackClientParameters &parameters, string &token);
 
