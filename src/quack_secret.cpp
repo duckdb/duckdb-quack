@@ -114,7 +114,8 @@ void QuackSecret::Register(ExtensionLoader &loader) {
 }
 
 QuackAddress QuackSecret::Resolve(ClientContext &context, const optional<QuackAddress> &address,
-                                  optional_ptr<const Value> secret_name, unique_ptr<SecretEntry> &secret) {
+                                  const optional<string> &token, optional_ptr<const Value> secret_name,
+                                  unique_ptr<SecretEntry> &secret) {
 	if (address) {
 		secret = Find(context, secret_name, address->ToString());
 		return *address;
@@ -122,6 +123,11 @@ QuackAddress QuackSecret::Resolve(ClientContext &context, const optional<QuackAd
 
 	QuackAddress default_address(QuackAddress::DEFAULT_URI);
 	secret = Find(context, secret_name, default_address.ToString());
+	if (token) {
+		// If a token is supplied without an address, use the default to prevent the client from sending the token to
+		// another configured address.
+		return default_address;
+	}
 	if (!secret) {
 		// If we did not find a secret for the default scope, interpret a preexisting secret, if it is the only one.
 		secret = FindSingleSecret(context, CatalogTransaction::GetSystemCatalogTransaction(context));

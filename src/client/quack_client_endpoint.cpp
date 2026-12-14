@@ -69,7 +69,7 @@ QuackClientEndpoint QuackClientEndpoint::Resolve(ClientContext &context, const o
                                                  const QuackClientParameters &parameters, string &token) {
 	// the one secret that supplies whatever was not passed, and the address to connect to if none was passed
 	unique_ptr<SecretEntry> secret;
-	auto address = QuackSecret::Resolve(context, passed_address, parameters.secret, secret);
+	auto address = QuackSecret::Resolve(context, passed_address, parameters.token, parameters.secret, secret);
 	if (!QuackSecret::TryResolveToken(parameters.token, parameters.secret, secret.get(), token)) {
 		throw InvalidInputException("Could not find a Quack authentication token");
 	}
