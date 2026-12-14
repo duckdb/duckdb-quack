@@ -63,11 +63,16 @@ public:
 
 public:
 	explicit QuackScope(const string &scope);
+	//! The scope that covers the server at this address and no other.
+	static QuackScope Server(const QuackAddress &address);
+	//! The scope that covers every port of the host of this address.
+	static QuackScope Host(const QuackAddress &address);
 
 public:
 	//! The server the scope leads to: none if it covers every server, the default port if it names no port.
 	optional<QuackAddress> Address() const;
-	//! The canonical spelling: what QuackAddress::ToString() starts with for the servers the scope covers.
+	//! The canonical spelling: `quack:`, `quack:host` or `quack:host:port` in lower case, with an IPv6 host in
+	//! brackets. This is the spelling a scope is stored in.
 	const string &ToString() const;
 
 private:
