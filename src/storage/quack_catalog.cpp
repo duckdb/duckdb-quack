@@ -30,13 +30,13 @@
 
 namespace duckdb {
 
-QuackCatalog::QuackCatalog(AttachedDatabase &db_p, const QuackUri &server_uri, ClientContext &context,
+QuackCatalog::QuackCatalog(AttachedDatabase &db_p, const QuackClientEndpoint &endpoint, ClientContext &context,
                            const string &token, string client_id, idx_t heartbeat_timeout_seconds,
                            string schema_filter_p)
     : Catalog(db_p), schema_filter(std::move(schema_filter_p)) {
 	// connect to the server
 	client_connection =
-	    QuackClient::ConnectToServer(context, server_uri, token, std::move(client_id), heartbeat_timeout_seconds);
+	    QuackClient::ConnectToServer(context, endpoint, token, std::move(client_id), heartbeat_timeout_seconds);
 
 	// load the entire catalog up-front
 	auto load_info = LoadCatalog(context);
@@ -101,10 +101,6 @@ optional_ptr<SchemaCatalogEntry> QuackCatalog::LookupSchema(CatalogTransaction t
 		return nullptr;
 	}
 	return entry->Cast<SchemaCatalogEntry>();
-}
-
-const QuackUri &QuackCatalog::GetServerUri() {
-	return client_connection->ServerURI();
 }
 
 unique_ptr<ColumnDataCollection> QuackCatalog::ExecuteCommandInternal(ClientContext &context, const string &query) {
@@ -340,7 +336,7 @@ bool QuackCatalog::InMemory() {
 	return false;
 }
 string QuackCatalog::GetDBPath() {
-	return client_connection->ServerURI().Uri();
+	return client_connection->Endpoint().Address().ToString();
 }
 
 void QuackCatalog::DropSchema(ClientContext &context, DropInfo &info) {
