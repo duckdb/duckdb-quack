@@ -84,29 +84,21 @@ void GenerateCertificate(const string &cert_filename, const string &private_key_
 			throw std::runtime_error("Error serializing RSA");
 		}
 
-		std::unique_ptr<X509, void (*)(X509 *)> cert {X509_new(), X509_free};
-
-		// some cert config
-		ASN1_INTEGER_set(X509_get_serialNumber(cert.get()), 1);
-		X509_gmtime_adj(X509_get_notBefore(cert.get()), 0);
-		X509_gmtime_adj(X509_get_notAfter(cert.get()), CERTIFICATE_DAYS_VALID * 24 * 3600);
-		// OpenSSL 4 returns a const X509_NAME from X509_get_subject_name(),
-		// so build the name separately and set it as subject and issuer
+		// The certificate is self-signed, so a single name is both its subject and its issuer. That name is
+		// built on its own and then copied into the certificate: the certificate's own names are read-only
+		// (X509_get_subject_name() returns a const name as of OpenSSL 4).
 		std::unique_ptr<X509_NAME, void (*)(X509_NAME *)> name {X509_NAME_new(), X509_NAME_free};
-		if (!name) {
+		const unsigned char common_name[] = "localhost";
+		if (!name || X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, common_name, -1, -1, 0) != 1) {
 			throw std::runtime_error("Error creating certificate name");
 		}
 
-		const unsigned char common_name[] = "localhost";
-
-		// TODO do we need this other stuff?
-		// X509_NAME_add_entry_by_txt(name.get(), "C", MBSTRING_ASC, country, -1, -1, 0);
-		// X509_NAME_add_entry_by_txt(name.get(), "O", MBSTRING_ASC, company, -1, -1, 0);
-		X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, common_name, -1, -1, 0);
-
-		if (X509_set_subject_name(cert.get(), name.get()) != 1 ||
-		    X509_set_issuer_name(cert.get(), name.get()) != 1 || X509_set_pubkey(cert.get(), rsa.get()) != 1 ||
-		    X509_sign(cert.get(), rsa.get(), EVP_sha256()) == 0) {
+		std::unique_ptr<X509, void (*)(X509 *)> cert {X509_new(), X509_free};
+		if (!cert || ASN1_INTEGER_set(X509_get_serialNumber(cert.get()), 1) != 1 ||
+		    !X509_gmtime_adj(X509_getm_notBefore(cert.get()), 0) ||
+		    !X509_gmtime_adj(X509_getm_notAfter(cert.get()), CERTIFICATE_DAYS_VALID * 24 * 3600) ||
+		    X509_set_subject_name(cert.get(), name.get()) != 1 || X509_set_issuer_name(cert.get(), name.get()) != 1 ||
+		    X509_set_pubkey(cert.get(), rsa.get()) != 1 || X509_sign(cert.get(), rsa.get(), EVP_sha256()) == 0) {
 			throw std::runtime_error("Error creating certificate");
 		}
 		std::unique_ptr<BIO, void (*)(BIO *)> cert_file {create_bio(cert_filename), BIO_free_all};

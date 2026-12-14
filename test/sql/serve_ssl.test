@@ -19,6 +19,12 @@ select getvariable('keys').status like 'Key files generated in %', length(replac
 ----
 true	64
 
+# the certificate is self-signed for localhost: its DER encoding carries that name twice, as subject and as issuer
+query I
+select len(regexp_extract_all(hex(from_base64(regexp_replace(content, '-----[A-Z ]+-----|\s', '', 'g'))), hex('localhost'))) from read_text(getvariable('keys').cert);
+----
+2
+
 # a second call leaves the existing keys alone and reports the same fingerprint
 query II
 select fingerprint = getvariable('keys').fingerprint, status like 'Key file(s) exist in %' from quack_generate_keys(directory => '{TEST_DIR}/quack_certs');
@@ -151,6 +157,15 @@ query I
 select info['ssl_fingerprint'] = (select fingerprint from quack_generate_keys(directory => '{TEST_DIR}/quack_home/.duckdb/extension_data/quack')) from quack_server_list();
 ----
 true
+
+# the generated pair completes a TLS handshake: a client pinning its fingerprint gets through
+statement ok
+set variable home_fingerprint = (select fingerprint from quack_generate_keys(directory => '{TEST_DIR}/quack_home/.duckdb/extension_data/quack'));
+
+query I
+from quack_query(getvariable('srv').uri, 'select 6', token => 'ssltoken', ssl_fingerprint => getvariable('home_fingerprint'));
+----
+6
 
 statement ok
 call quack_stop(getvariable('srv').uri);
