@@ -3,6 +3,7 @@
 #include <cstdlib>
 
 #include "duckdb/catalog/default/default_table_functions.hpp"
+#include "duckdb/common/random_engine.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -14,6 +15,7 @@
 #include "storage/quack_optimizer.hpp"
 
 #include "common/quack_common_functions.hpp"
+#include "common/quack_namegen.hpp"
 #include "server/quack_server_functions.hpp"
 #include "storage/quack_catalog.hpp"
 #include "quack_clear_cache.hpp"
@@ -177,7 +179,10 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	// whoami() identity fields — global settings so they propagate across all sessions
 	// (quack_query creates fresh server-side sessions that wouldn't see per-connection state).
-	config.AddExtensionOption("whoami_name", "Human-readable name for this node", LogicalType::VARCHAR, Value(""));
+	// The name defaults to a random readable one, fixed for the life of the instance. Set it to '' to opt out.
+	RandomEngine name_engine;
+	config.AddExtensionOption("whoami_name", "Human-readable name for this node", LogicalType::VARCHAR,
+	                          Value(QuackNodeName(name_engine.NextRandomInteger())));
 	config.AddExtensionOption("whoami_provider", "Deployment provider (ec2, docker, local, ...)", LogicalType::VARCHAR,
 	                          Value(""));
 	config.AddExtensionOption("whoami_hostname", "Network hostname / public address", LogicalType::VARCHAR, Value(""));

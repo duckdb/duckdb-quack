@@ -9,10 +9,37 @@ require json
 require httpfs
 
 # --- baseline: fresh session, no identity set ---
-# name/provider/hostname/region are NULL; uptime is non-negative; meta auto-filled.
+# name is a generated readable one; provider/hostname/region are NULL; uptime is non-negative; meta auto-filled.
+
+query I
+SELECT regexp_full_match(name, '[a-z]+-[a-z]+-[0-9a-f]{2}') FROM whoami();
+----
+true
+
+# the generated name is fixed for the life of the instance
+statement ok
+SET VARIABLE generated_name = (SELECT name FROM whoami());
+
+query I
+SELECT name = getvariable('generated_name') FROM whoami();
+----
+true
+
+# '' opts out of the generated name
+statement ok
+SET whoami_name = '';
 
 query I
 SELECT name IS NULL FROM whoami();
+----
+true
+
+# RESET brings the generated name back, it does not draw a new one
+statement ok
+RESET whoami_name;
+
+query I
+SELECT name = getvariable('generated_name') FROM whoami();
 ----
 true
 
