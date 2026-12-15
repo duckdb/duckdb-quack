@@ -206,6 +206,8 @@ protected:
 	QuackAddress address;
 	//! The certificate served over HTTPS; unset for plain HTTP.
 	optional<QuackServerCertificate> certificate;
+	//! Its fingerprint, set by the transport when it loads the certificate.
+	string certificate_fingerprint;
 
 private:
 	bool RenewConnectionLease(const string &connection_id, const shared_ptr<QuackConnection> &connection);
@@ -213,7 +215,6 @@ private:
 	//! Destroys reaped caches on a one-shot detached thread so no response waits on their teardown
 	void DestroyCachesDetached(vector<unique_ptr<QuackResultCache>> doomed);
 
-	string certificate_fingerprint;
 	string token;
 	//! Per-server random key that seeds the HMAC for client_id_hash.
 	string server_hmac_key;

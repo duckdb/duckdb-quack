@@ -11,6 +11,8 @@
 #include "duckdb/common/string.hpp"
 #include <cstdint>
 
+struct ssl_ctx_st;
+
 namespace duckdb {
 
 class ClientContext;
@@ -22,7 +24,10 @@ struct QuackServerCertificate {
 	static QuackServerCertificate GetOrGenerate(FileSystem &fs, const string &directory_p, bool &generated);
 
 	//! SHA-256 fingerprint of the certificate.
-	string Fingerprint() const;
+	string Fingerprint(FileSystem &fs) const;
+	//! Makes an OpenSSL server context (an SSL_CTX) present this pair: the certificate, the chain that follows it
+	//! in its file, and the private key. Returns the fingerprint of the certificate.
+	string Install(FileSystem &fs, ssl_ctx_st &context) const;
 
 	string cert_file;
 	string key_file;

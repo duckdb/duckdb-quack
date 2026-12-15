@@ -189,11 +189,24 @@ void HttpQuackServer::ListenThread(HttpQuackServer *server, const string &listen
 HttpQuackServer::HttpQuackServer(ClientContext &context_p, const QuackListenOptions &options)
     : QuackServer(context_p, options) {
 	if (certificate) {
-		server =
-		    make_uniq<duckdb_httplib_openssl::SSLServer>(certificate->cert_file.c_str(), certificate->key_file.c_str());
+		auto &fs = FileSystem::GetFileSystem(context_p);
+		// httplib creates the TLS context and passes it here to be set up. An exception must not escape through
+		// httplib, so it is carried out and thrown afterwards.
+		ErrorData error;
+		server = make_uniq<duckdb_httplib_openssl::SSLServer>([&](duckdb_httplib_openssl::tls::ctx_t tls_context) {
+			try {
+				certificate_fingerprint = certificate->Install(fs, *static_cast<SSL_CTX *>(tls_context));
+				return true;
+			} catch (std::exception &ex) {
+				error = ErrorData(ex);
+				return false;
+			}
+		});
+		if (error.HasError()) {
+			error.Throw();
+		}
 		if (!server->is_valid()) {
-			throw IOException("Failed to set up TLS for the DuckDB Quack RPC server from certificate %s and key %s",
-			                  certificate->cert_file, certificate->key_file);
+			throw IOException("Failed to set up TLS for the DuckDB Quack RPC server");
 		}
 	} else {
 		server = make_uniq<duckdb_httplib_openssl::Server>();
