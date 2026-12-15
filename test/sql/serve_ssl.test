@@ -316,3 +316,20 @@ query I
 select count(*) from quack_server_list();
 ----
 0
+
+# --- 9. generating key files never overwrites a file, and leaves nothing behind when it fails ---
+
+# a directory named server.pem sits where the certificate has to go
+statement ok
+select * from quack_generate_keys(directory => '{TEST_DIR}/quack_blocked/server.pem');
+
+statement error
+select * from quack_generate_keys(directory => '{TEST_DIR}/quack_blocked');
+----
+server.pem
+
+# the private key, which is written first, is not left behind on its own
+query I
+select count(*) from glob('{TEST_DIR}/quack_blocked/*.pem');
+----
+0

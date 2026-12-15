@@ -3,17 +3,14 @@
 #include "common/quack_tls.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/serializer/buffered_file_writer.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
-
-#ifndef _WIN32
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 namespace duckdb {
 
@@ -98,41 +95,63 @@ OpenSSLPtr<X509> CreateSelfSignedCertificate(EVP_PKEY &key) {
 	return certificate;
 }
 
-OpenSSLPtr<BIO> OpenPemFile(const string &filename) {
-	OpenSSLPtr<BIO> file(BIO_new_file(filename.c_str(), "wb"));
-	Require(file != nullptr, "create " + filename);
+//! An in-memory file for OpenSSL to write to.
+OpenSSLPtr<BIO> CreateMemoryFile() {
+	OpenSSLPtr<BIO> file(BIO_new(BIO_s_mem()));
+	Require(file != nullptr, "allocate memory");
 	return file;
 }
 
-//! Write the key file unencrypted.
-void WritePrivateKey(const string &filename, EVP_PKEY &key) {
-	auto file = OpenPemFile(filename);
-	Require(PEM_write_bio_PrivateKey_traditional(file.get(), &key, nullptr, nullptr, 0, nullptr, nullptr) == 1,
-	        "write " + filename);
+string Contents(BIO &memory_file) {
+	char *data = nullptr;
+	auto size = BIO_get_mem_data(&memory_file, &data);
+	return string(data, NumericCast<idx_t>(size));
 }
 
-void WriteCertificate(const string &filename, X509 &certificate) {
-	auto file = OpenPemFile(filename);
-	Require(PEM_write_bio_X509(file.get(), &certificate) == 1, "write " + filename);
+//! The key as PEM text, unencrypted.
+string ToPem(EVP_PKEY &key) {
+	auto file = CreateMemoryFile();
+	Require(PEM_write_bio_PrivateKey_traditional(file.get(), &key, nullptr, nullptr, 0, nullptr, nullptr) == 1,
+	        "encode the private key");
+	return Contents(*file);
+}
+
+string ToPem(X509 &certificate) {
+	auto file = CreateMemoryFile();
+	Require(PEM_write_bio_X509(file.get(), &certificate) == 1, "encode the certificate");
+	return Contents(*file);
+}
+
+//! Creates a file, which must not exist yet: an existing file is never overwritten.
+void WriteNewFile(FileSystem &fs, const string &filename, const string &contents, FileOpenFlags extra_flags = {}) {
+	auto flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
+	             FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE | extra_flags;
+	BufferedFileWriter writer(fs, filename, flags);
+	try {
+		writer.WriteData(const_data_ptr_cast(contents.data()), contents.size());
+		// a file system can report a failed write only when the file is synced or closed
+		writer.Sync();
+		writer.Close();
+	} catch (...) {
+		fs.TryRemoveFile(filename);
+		throw;
+	}
 }
 
 //! Writes a new RSA private key and a self-signed certificate for it, as PEM files.
-void GenerateCertificate(const string &cert_filename, const string &private_key_filename) {
+void GenerateCertificate(FileSystem &fs, const string &cert_filename, const string &private_key_filename) {
 	auto key = GenerateKey();
 	auto certificate = CreateSelfSignedCertificate(*key);
-	WritePrivateKey(private_key_filename, *key);
-	WriteCertificate(cert_filename, *certificate);
-}
 
-//! Restricts a freshly written key file to its owner, where the platform supports it.
-void RestrictPermissions(const string &filename) {
-#ifndef _WIN32
-	// owner read/write only: the private key must not be readable by other users
-	if (chmod(filename.c_str(), S_IRUSR | S_IWUSR)) {
-		unlink(filename.c_str());
-		throw IOException("Error setting permissions on key file %s", filename);
+	// private: only its owner can read the key file, from the moment it is created
+	WriteNewFile(fs, private_key_filename, ToPem(*key), FileFlags::FILE_FLAGS_PRIVATE);
+	try {
+		WriteNewFile(fs, cert_filename, ToPem(*certificate));
+	} catch (...) {
+		// do not leave a key without its certificate behind
+		fs.TryRemoveFile(private_key_filename);
+		throw;
 	}
-#endif
 }
 
 } // namespace
@@ -161,8 +180,7 @@ QuackServerCertificate QuackServerCertificate::GetOrGenerate(FileSystem &fs, con
 
 	generated = !Exists(fs, cert_file, key_file);
 	if (generated) {
-		GenerateCertificate(cert_file, key_file);
-		RestrictPermissions(key_file);
+		GenerateCertificate(fs, cert_file, key_file);
 	}
 
 	return {cert_file, key_file};
