@@ -3,9 +3,8 @@
 #include "common/quack_tls.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/unique_ptr.hpp"
 
-#include <functional>
-#include <openssl/encoder.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
@@ -23,7 +22,10 @@ namespace {
 constexpr const char *CERTIFICATE_FILE = "server.pem";
 constexpr const char *PRIVATE_KEY_FILE = "private_key.pem";
 constexpr int RSA_KEY_LENGTH = 4096;
-constexpr idx_t CERTIFICATE_DAYS_VALID = 3650;
+constexpr long CERTIFICATE_DAYS_VALID = 3650;
+constexpr long SECONDS_PER_DAY = 24 * 60 * 60;
+//! The name the certificate is issued to
+constexpr const char *COMMON_NAME = "localhost";
 
 //! The given directory, else `<home>/.duckdb/extension_data/quack`; created if missing.
 string ResolveCertificateDirectory(FileSystem &fs, const string &directory_p) {
@@ -35,77 +37,98 @@ string ResolveCertificateDirectory(FileSystem &fs, const string &directory_p) {
 	return directory;
 }
 
+//! Releases OpenSSL objects with the function OpenSSL provides for each type, so that a unique_ptr can own them.
+struct OpenSSLDeleter {
+	void operator()(EVP_PKEY *key) const {
+		EVP_PKEY_free(key);
+	}
+	void operator()(X509 *certificate) const {
+		X509_free(certificate);
+	}
+	void operator()(X509_NAME *name) const {
+		X509_NAME_free(name);
+	}
+	void operator()(BIO *file) const {
+		BIO_free_all(file);
+	}
+};
+
+template <class T>
+using OpenSSLPtr = unique_ptr<T, OpenSSLDeleter>;
+
+//! OpenSSL reports failure through return values: this turns a failed step into an exception.
+void Require(bool succeeded, const string &step) {
+	if (!succeeded) {
+		throw IOException("Failed to generate a certificate: could not %s", step);
+	}
+}
+
+OpenSSLPtr<EVP_PKEY> GenerateKey() {
+	OpenSSLPtr<EVP_PKEY> key(EVP_RSA_gen(RSA_KEY_LENGTH));
+	Require(key != nullptr, "generate an RSA key");
+	return key;
+}
+
+//! The name "CN=localhost": whom the certificate identifies.
+OpenSSLPtr<X509_NAME> CreateCertificateName() {
+	OpenSSLPtr<X509_NAME> name(X509_NAME_new());
+	Require(name != nullptr, "create the certificate name");
+	// -1, -1, 0: the text is null-terminated, and is appended to the name as an entry of its own
+	auto added =
+	    X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, const_data_ptr_cast(COMMON_NAME), -1, -1, 0);
+	Require(added == 1, "fill in the certificate name");
+	return name;
+}
+
+//! A certificate that holds the public half of `key` and is signed with its private half.
+OpenSSLPtr<X509> CreateSelfSignedCertificate(EVP_PKEY &key) {
+	OpenSSLPtr<X509> certificate(X509_new());
+	Require(certificate != nullptr, "create the certificate");
+	auto cert = certificate.get();
+
+	// Self-signed means the certificate is issued by whom it identifies: one name is both subject and issuer.
+	// The name is built on its own and copied into the certificate, whose own names are read-only
+	// (X509_get_subject_name() returns a const name as of OpenSSL 4).
+	auto name = CreateCertificateName();
+	Require(X509_set_subject_name(cert, name.get()) == 1, "set the certificate subject");
+	Require(X509_set_issuer_name(cert, name.get()) == 1, "set the certificate issuer");
+
+	Require(ASN1_INTEGER_set(X509_get_serialNumber(cert), 1) == 1, "set the certificate serial number");
+	// valid from now on, for CERTIFICATE_DAYS_VALID days
+	Require(X509_gmtime_adj(X509_getm_notBefore(cert), 0) != nullptr, "set the certificate start date");
+	Require(X509_gmtime_adj(X509_getm_notAfter(cert), CERTIFICATE_DAYS_VALID * SECONDS_PER_DAY) != nullptr,
+	        "set the certificate expiry date");
+
+	Require(X509_set_pubkey(cert, &key) == 1, "set the certificate public key");
+	// X509_sign returns the size of the signature, 0 if it could not sign
+	Require(X509_sign(cert, &key, EVP_sha256()) != 0, "sign the certificate");
+	return certificate;
+}
+
+OpenSSLPtr<BIO> OpenPemFile(const string &filename) {
+	OpenSSLPtr<BIO> file(BIO_new_file(filename.c_str(), "wb"));
+	Require(file != nullptr, "create " + filename);
+	return file;
+}
+
+void WritePrivateKey(const string &filename, EVP_PKEY &key) {
+	auto file = OpenPemFile(filename);
+	// the nullptr arguments are the cipher and passphrase: the key is stored unencrypted
+	Require(PEM_write_bio_PrivateKey_traditional(file.get(), &key, nullptr, nullptr, 0, nullptr, nullptr) == 1,
+	        "write " + filename);
+}
+
+void WriteCertificate(const string &filename, X509 &certificate) {
+	auto file = OpenPemFile(filename);
+	Require(PEM_write_bio_X509(file.get(), &certificate) == 1, "write " + filename);
+}
+
 //! Writes a new RSA private key and a self-signed certificate for it, as PEM files.
 void GenerateCertificate(const string &cert_filename, const string &private_key_filename) {
-	// some C++ magic to clean openssl stuff up sanely
-
-	std::function<EVP_PKEY_CTX *(int)> create_context = [](int id) -> EVP_PKEY_CTX * {
-		auto ctx = EVP_PKEY_CTX_new_id(id, NULL);
-		if (!ctx) {
-			throw std::runtime_error("Error creating key context");
-		}
-		return ctx;
-	};
-
-	std::function<OSSL_ENCODER_CTX *(EVP_PKEY *, int)> create_encoder = [&](EVP_PKEY *key,
-	                                                                        int selection) -> OSSL_ENCODER_CTX * {
-		auto encoder = OSSL_ENCODER_CTX_new_for_pkey(key, selection, "PEM", NULL, NULL);
-		if (!encoder) {
-			throw std::runtime_error("Error creating encoder context");
-		}
-		return encoder;
-	};
-
-	std::function<BIO *(const string &)> create_bio = [](const string &filename) -> BIO * {
-		auto bio = BIO_new_file(filename.data(), "wb");
-		if (!bio) {
-			throw std::runtime_error("Error creating bio");
-		}
-		return bio;
-	};
-
-	// create rsa & certificate
-	{
-		std::unique_ptr<EVP_PKEY_CTX, void (*)(EVP_PKEY_CTX *)> rsa_ctx {create_context(EVP_PKEY_RSA),
-		                                                                 EVP_PKEY_CTX_free};
-
-		EVP_PKEY *rsa_ptr = nullptr;
-		if (EVP_PKEY_keygen_init(rsa_ctx.get()) <= 0 ||
-		    EVP_PKEY_CTX_set_rsa_keygen_bits(rsa_ctx.get(), RSA_KEY_LENGTH) <= 0 ||
-		    EVP_PKEY_keygen(rsa_ctx.get(), &rsa_ptr) <= 0) {
-			throw std::runtime_error("Error creating RSA parameters");
-		}
-		std::unique_ptr<EVP_PKEY, void (*)(EVP_PKEY *)> rsa {rsa_ptr, EVP_PKEY_free};
-
-		std::unique_ptr<OSSL_ENCODER_CTX, void (*)(OSSL_ENCODER_CTX *)> rsa_encoder {
-		    create_encoder(rsa.get(), OSSL_KEYMGMT_SELECT_PRIVATE_KEY), OSSL_ENCODER_CTX_free};
-		std::unique_ptr<BIO, void (*)(BIO *)> rsa_file {create_bio(private_key_filename), BIO_free_all};
-		if (!OSSL_ENCODER_to_bio(rsa_encoder.get(), rsa_file.get())) {
-			throw std::runtime_error("Error serializing RSA");
-		}
-
-		// The certificate is self-signed, so a single name is both its subject and its issuer. That name is
-		// built on its own and then copied into the certificate: the certificate's own names are read-only
-		// (X509_get_subject_name() returns a const name as of OpenSSL 4).
-		std::unique_ptr<X509_NAME, void (*)(X509_NAME *)> name {X509_NAME_new(), X509_NAME_free};
-		const unsigned char common_name[] = "localhost";
-		if (!name || X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, common_name, -1, -1, 0) != 1) {
-			throw std::runtime_error("Error creating certificate name");
-		}
-
-		std::unique_ptr<X509, void (*)(X509 *)> cert {X509_new(), X509_free};
-		if (!cert || ASN1_INTEGER_set(X509_get_serialNumber(cert.get()), 1) != 1 ||
-		    !X509_gmtime_adj(X509_getm_notBefore(cert.get()), 0) ||
-		    !X509_gmtime_adj(X509_getm_notAfter(cert.get()), CERTIFICATE_DAYS_VALID * 24 * 3600) ||
-		    X509_set_subject_name(cert.get(), name.get()) != 1 || X509_set_issuer_name(cert.get(), name.get()) != 1 ||
-		    X509_set_pubkey(cert.get(), rsa.get()) != 1 || X509_sign(cert.get(), rsa.get(), EVP_sha256()) == 0) {
-			throw std::runtime_error("Error creating certificate");
-		}
-		std::unique_ptr<BIO, void (*)(BIO *)> cert_file {create_bio(cert_filename), BIO_free_all};
-		if (!PEM_write_bio_X509(cert_file.get(), cert.get())) {
-			throw std::runtime_error("Error serializing certificate");
-		}
-	}
+	auto key = GenerateKey();
+	auto certificate = CreateSelfSignedCertificate(*key);
+	WritePrivateKey(private_key_filename, *key);
+	WriteCertificate(cert_filename, *certificate);
 }
 
 //! Restricts a freshly written key file to its owner, where the platform supports it.
