@@ -378,7 +378,7 @@ key values mismatch
 statement error
 from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/private_key.pem', ssl_key_file => 'test/certs/private_key.pem');
 ----
-Failed to set up TLS for the DuckDB Quack RPC server from certificate test/certs/private_key.pem
+Failed to read a PEM certificate from test/certs/private_key.pem
 
 statement error
 from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/server.pem');
