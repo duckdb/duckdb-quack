@@ -24,8 +24,6 @@ constexpr int RSA_KEY_LENGTH = 4096;
 constexpr long CERTIFICATE_DAYS_VALID = 3650;
 constexpr long SECONDS_PER_DAY = 24 * 60 * 60;
 constexpr const char *COMMON_NAME = "localhost";
-//! Far more than a key or a certificate chain takes
-constexpr idx_t MAX_PEM_FILE_SIZE = 1024 * 1024;
 
 //! The given directory, else `<home>/.duckdb/extension_data/quack`; created if missing.
 string ResolveCertificateDirectory(FileSystem &fs, const string &directory_p) {
@@ -158,73 +156,32 @@ void GenerateCertificate(FileSystem &fs, const string &cert_filename, const stri
 	}
 }
 
-string ReadPemFile(FileSystem &fs, const string &filename) {
+string ReadFile(FileSystem &fs, const string &filename) {
 	auto handle = fs.OpenFile(filename, FileFlags::FILE_FLAGS_READ);
-	string contents;
-	char buffer[4096];
-	while (true) {
-		auto bytes_read = handle->Read(buffer, sizeof(buffer));
-		if (bytes_read <= 0) {
-			break;
-		}
-		contents.append(buffer, NumericCast<idx_t>(bytes_read));
-		if (contents.size() > MAX_PEM_FILE_SIZE) {
-			throw IOException("%s is too large to be a certificate or key file", filename);
-		}
-	}
+	string contents(handle->GetFileSize(), '\0');
+	handle->Read(&contents[0], contents.size(), 0);
 	return contents;
 }
 
-//! An in-memory file for OpenSSL to read `contents` from.
-OpenSSLPtr<BIO> OpenMemoryFile(const string &contents) {
-	OpenSSLPtr<BIO> file(BIO_new_mem_buf(contents.data(), NumericCast<int>(contents.size())));
-	if (!file) {
-		throw IOException("Failed to allocate memory to read a certificate or key");
-	}
-	return file;
-}
-
-//! Why the last OpenSSL call failed.
-string LastOpenSSLError() {
-	auto reason = ERR_reason_error_string(ERR_peek_last_error());
-	ERR_clear_error();
-	return reason ? reason : "unknown error";
-}
-
-//! The certificates in a PEM file, in the order they appear in it.
-vector<OpenSSLPtr<X509>> ReadCertificates(FileSystem &fs, const string &filename) {
-	auto pem = ReadPemFile(fs, filename);
-	auto file = OpenMemoryFile(pem);
-
+//! The certificates in PEM text, in order. Empty when it holds none, or one that is malformed.
+vector<OpenSSLPtr<X509>> ParseCertificates(const string &pem) {
+	OpenSSLPtr<BIO> file(BIO_new_mem_buf(pem.data(), NumericCast<int>(pem.size())));
 	vector<OpenSSLPtr<X509>> certificates;
 	ERR_clear_error();
-	while (true) {
+	while (file) {
 		OpenSSLPtr<X509> certificate(PEM_read_bio_X509(file.get(), nullptr, nullptr, nullptr));
 		if (!certificate) {
 			break;
 		}
 		certificates.push_back(std::move(certificate));
 	}
-	// OpenSSL reports running out of certificates as an error as well: "no start line"
+	// reading past the last certificate fails with "no start line"; any other failure is a malformed certificate
 	auto error = ERR_peek_last_error();
-	auto reached_end = ERR_GET_LIB(error) == ERR_LIB_PEM && ERR_GET_REASON(error) == PEM_R_NO_START_LINE;
-	if (certificates.empty() || !reached_end) {
-		throw IOException("Failed to read a PEM certificate from %s: %s", filename, LastOpenSSLError());
-	}
 	ERR_clear_error();
+	if (ERR_GET_LIB(error) != ERR_LIB_PEM || ERR_GET_REASON(error) != PEM_R_NO_START_LINE) {
+		certificates.clear();
+	}
 	return certificates;
-}
-
-OpenSSLPtr<EVP_PKEY> ReadPrivateKey(FileSystem &fs, const string &filename) {
-	auto pem = ReadPemFile(fs, filename);
-	auto file = OpenMemoryFile(pem);
-
-	ERR_clear_error();
-	OpenSSLPtr<EVP_PKEY> key(PEM_read_bio_PrivateKey(file.get(), nullptr, nullptr, nullptr));
-	if (!key) {
-		throw IOException("Failed to read a PEM private key from %s: %s", filename, LastOpenSSLError());
-	}
-	return key;
 }
 
 } // namespace
@@ -259,28 +216,33 @@ QuackServerCertificate QuackServerCertificate::GetOrGenerate(FileSystem &fs, con
 	return {cert_file, key_file};
 }
 
-string QuackServerCertificate::Fingerprint(FileSystem &fs) const {
-	return QuackTls::CertificateFingerprint(ReadCertificates(fs, cert_file).front().get());
+string QuackServerCertificate::ReadCertificate(FileSystem &fs) const {
+	return ReadFile(fs, cert_file);
 }
 
-string QuackServerCertificate::Install(FileSystem &fs, ssl_ctx_st &context) const {
-	auto certificates = ReadCertificates(fs, cert_file);
-	auto key = ReadPrivateKey(fs, key_file);
+string QuackServerCertificate::ReadPrivateKey(FileSystem &fs) const {
+	return ReadFile(fs, key_file);
+}
 
-	// the first certificate is the server's own, any that follow are the chain it presents along with it
-	ERR_clear_error();
-	auto installed = SSL_CTX_use_certificate(&context, certificates.front().get()) == 1;
-	for (idx_t i = 1; installed && i < certificates.size(); i++) {
-		installed = SSL_CTX_add1_chain_cert(&context, certificates[i].get()) == 1;
-	}
-	if (!installed) {
-		throw IOException("Failed to serve with the certificate in %s: %s", cert_file, LastOpenSSLError());
-	}
-	if (SSL_CTX_use_PrivateKey(&context, key.get()) != 1 || SSL_CTX_check_private_key(&context) != 1) {
-		throw IOException("Failed to serve with the private key in %s and the certificate in %s: %s", key_file,
-		                  cert_file, LastOpenSSLError());
+string QuackServerCertificate::Fingerprint(FileSystem &fs) const {
+	auto certificates = ParseCertificates(ReadCertificate(fs));
+	if (certificates.empty()) {
+		throw IOException("Failed to read a PEM certificate from %s", cert_file);
 	}
 	return QuackTls::CertificateFingerprint(certificates.front().get());
+}
+
+void QuackServerCertificate::AddIntermediates(ssl_ctx_st &context, const string &certificate_pem) const {
+	auto certificates = ParseCertificates(certificate_pem);
+	if (certificates.empty()) {
+		throw IOException("Failed to read the PEM certificates in %s", cert_file);
+	}
+	// the first certificate is the server's own
+	for (idx_t i = 1; i < certificates.size(); i++) {
+		if (SSL_CTX_add1_chain_cert(&context, certificates[i].get()) != 1) {
+			throw IOException("Failed to serve with the intermediate certificates in %s", cert_file);
+		}
+	}
 }
 
 //===--------------------------------------------------------------------===//

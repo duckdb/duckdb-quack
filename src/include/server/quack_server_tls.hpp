@@ -23,11 +23,15 @@ struct QuackServerCertificate {
 	static bool Exists(FileSystem &fs, const string &cert_file, const string &key_file);
 	static QuackServerCertificate GetOrGenerate(FileSystem &fs, const string &directory_p, bool &generated);
 
+	//! The certificate file, as PEM text: the server's certificate, followed by its intermediate certificates if any.
+	string ReadCertificate(FileSystem &fs) const;
+	//! The private key file, as PEM text.
+	string ReadPrivateKey(FileSystem &fs) const;
 	//! SHA-256 fingerprint of the certificate.
 	string Fingerprint(FileSystem &fs) const;
-	//! Makes an OpenSSL server context (an SSL_CTX) present this pair: the certificate, the chain that follows it
-	//! in its file, and the private key. Returns the fingerprint of the certificate.
-	string Install(FileSystem &fs, ssl_ctx_st &context) const;
+	//! Adds the intermediate certificates in the text of the certificate file to what an OpenSSL server context
+	//! (an SSL_CTX) presents.
+	void AddIntermediates(ssl_ctx_st &context, const string &certificate_pem) const;
 
 	string cert_file;
 	string key_file;

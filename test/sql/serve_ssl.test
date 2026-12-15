@@ -372,18 +372,18 @@ call quack_stop(getvariable('srv').uri);
 statement error
 from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => '{TEST_DIR}/quack_certs/private_key.pem');
 ----
-Failed to serve with the private key
+key values mismatch
 
 # files that hold something else than they should
 statement error
 from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/private_key.pem', ssl_key_file => 'test/certs/private_key.pem');
 ----
-Failed to read a PEM certificate from test/certs/private_key.pem
+Failed to set up TLS for the DuckDB Quack RPC server from certificate test/certs/private_key.pem
 
 statement error
 from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/server.pem');
 ----
-Failed to read a PEM private key from test/certs/server.pem
+Failed to set up TLS for the DuckDB Quack RPC server from certificate test/certs/server.pem and key test/certs/server.pem
 
 query I
 select count(*) from quack_server_list();

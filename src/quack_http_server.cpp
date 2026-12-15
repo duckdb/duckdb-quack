@@ -3,6 +3,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/config.hpp"
 
+#include "common/quack_tls.hpp"
 #include "quack_server.hpp"
 #include "quack_message.hpp"
 
@@ -190,24 +191,27 @@ HttpQuackServer::HttpQuackServer(ClientContext &context_p, const QuackListenOpti
     : QuackServer(context_p, options) {
 	if (certificate) {
 		auto &fs = FileSystem::GetFileSystem(context_p);
-		// httplib creates the TLS context and passes it here to be set up. An exception must not escape through
-		// httplib, so it is carried out and thrown afterwards.
-		ErrorData error;
-		server = make_uniq<duckdb_httplib_openssl::SSLServer>([&](duckdb_httplib_openssl::tls::ctx_t tls_context) {
-			try {
-				certificate_fingerprint = certificate->Install(fs, *static_cast<SSL_CTX *>(tls_context));
-				return true;
-			} catch (std::exception &ex) {
-				error = ErrorData(ex);
-				return false;
-			}
-		});
-		if (error.HasError()) {
-			error.Throw();
+		auto certificate_pem = certificate->ReadCertificate(fs);
+		auto private_key_pem = certificate->ReadPrivateKey(fs);
+
+		duckdb_httplib_openssl::SSLServer::PemMemory pem {};
+		pem.cert_pem = certificate_pem.c_str();
+		pem.cert_pem_len = certificate_pem.size();
+		pem.key_pem = private_key_pem.c_str();
+		pem.key_pem_len = private_key_pem.size();
+		// so that a failure below is not reported with an error an earlier TLS call left behind on this thread
+		ERR_clear_error();
+		auto tls_server = make_uniq<duckdb_httplib_openssl::SSLServer>(pem);
+		if (!tls_server->is_valid()) {
+			throw IOException("Failed to set up TLS for the DuckDB Quack RPC server from certificate %s and key %s: %s",
+			                  certificate->cert_file, certificate->key_file,
+			                  duckdb_httplib_openssl::tls::error_string(tls_server->ssl_last_error()));
 		}
-		if (!server->is_valid()) {
-			throw IOException("Failed to set up TLS for the DuckDB Quack RPC server");
-		}
+		// httplib presents the first certificate in the text only
+		auto &tls_context = *static_cast<SSL_CTX *>(tls_server->tls_context());
+		certificate->AddIntermediates(tls_context, certificate_pem);
+		certificate_fingerprint = QuackTls::CertificateFingerprint(SSL_CTX_get0_certificate(&tls_context));
+		server = std::move(tls_server);
 	} else {
 		server = make_uniq<duckdb_httplib_openssl::Server>();
 	}
