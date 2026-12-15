@@ -24,7 +24,6 @@ constexpr const char *PRIVATE_KEY_FILE = "private_key.pem";
 constexpr int RSA_KEY_LENGTH = 4096;
 constexpr long CERTIFICATE_DAYS_VALID = 3650;
 constexpr long SECONDS_PER_DAY = 24 * 60 * 60;
-//! The name the certificate is issued to
 constexpr const char *COMMON_NAME = "localhost";
 
 //! The given directory, else `<home>/.duckdb/extension_data/quack`; created if missing.
@@ -37,7 +36,8 @@ string ResolveCertificateDirectory(FileSystem &fs, const string &directory_p) {
 	return directory;
 }
 
-//! Releases OpenSSL objects with the function OpenSSL provides for each type, so that a unique_ptr can own them.
+//! Releases OpenSSL objects with the function OpenSSL provides for each type. This makes it more ergonomic to use in
+//! combination with unique_ptr.
 struct OpenSSLDeleter {
 	void operator()(EVP_PKEY *key) const {
 		EVP_PKEY_free(key);
@@ -73,34 +73,27 @@ OpenSSLPtr<EVP_PKEY> GenerateKey() {
 OpenSSLPtr<X509_NAME> CreateCertificateName() {
 	OpenSSLPtr<X509_NAME> name(X509_NAME_new());
 	Require(name != nullptr, "create the certificate name");
-	// -1, -1, 0: the text is null-terminated, and is appended to the name as an entry of its own
 	auto added =
 	    X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, const_data_ptr_cast(COMMON_NAME), -1, -1, 0);
 	Require(added == 1, "fill in the certificate name");
 	return name;
 }
 
-//! A certificate that holds the public half of `key` and is signed with its private half.
 OpenSSLPtr<X509> CreateSelfSignedCertificate(EVP_PKEY &key) {
 	OpenSSLPtr<X509> certificate(X509_new());
 	Require(certificate != nullptr, "create the certificate");
 	auto cert = certificate.get();
 
-	// Self-signed means the certificate is issued by whom it identifies: one name is both subject and issuer.
-	// The name is built on its own and copied into the certificate, whose own names are read-only
-	// (X509_get_subject_name() returns a const name as of OpenSSL 4).
 	auto name = CreateCertificateName();
 	Require(X509_set_subject_name(cert, name.get()) == 1, "set the certificate subject");
 	Require(X509_set_issuer_name(cert, name.get()) == 1, "set the certificate issuer");
 
 	Require(ASN1_INTEGER_set(X509_get_serialNumber(cert), 1) == 1, "set the certificate serial number");
-	// valid from now on, for CERTIFICATE_DAYS_VALID days
 	Require(X509_gmtime_adj(X509_getm_notBefore(cert), 0) != nullptr, "set the certificate start date");
 	Require(X509_gmtime_adj(X509_getm_notAfter(cert), CERTIFICATE_DAYS_VALID * SECONDS_PER_DAY) != nullptr,
 	        "set the certificate expiry date");
 
 	Require(X509_set_pubkey(cert, &key) == 1, "set the certificate public key");
-	// X509_sign returns the size of the signature, 0 if it could not sign
 	Require(X509_sign(cert, &key, EVP_sha256()) != 0, "sign the certificate");
 	return certificate;
 }
@@ -111,9 +104,9 @@ OpenSSLPtr<BIO> OpenPemFile(const string &filename) {
 	return file;
 }
 
+//! Write the key file unencrypted.
 void WritePrivateKey(const string &filename, EVP_PKEY &key) {
 	auto file = OpenPemFile(filename);
-	// the nullptr arguments are the cipher and passphrase: the key is stored unencrypted
 	Require(PEM_write_bio_PrivateKey_traditional(file.get(), &key, nullptr, nullptr, 0, nullptr, nullptr) == 1,
 	        "write " + filename);
 }
