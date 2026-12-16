@@ -205,7 +205,6 @@ static unique_ptr<duckdb_httplib_openssl::SSLServer> CreateTlsServer(FileSystem 
 		                  certificate.cert_file, certificate.key_file,
 		                  duckdb_httplib_openssl::tls::error_string(server->ssl_last_error()));
 	}
-	// httplib presents the first certificate in the text only
 	certificate.AddIntermediates(*static_cast<SSL_CTX *>(server->tls_context()), certificate_pem);
 	return server;
 }

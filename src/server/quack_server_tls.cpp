@@ -55,7 +55,6 @@ struct OpenSSLDeleter {
 template <class T>
 using OpenSSLPtr = unique_ptr<T, OpenSSLDeleter>;
 
-//! OpenSSL reports failure through return values: this turns a failed step into an exception.
 void Require(bool succeeded, const string &step) {
 	if (!succeeded) {
 		throw IOException("Failed to generate a certificate: could not %s", step);
@@ -129,15 +128,9 @@ void WriteNewFile(FileSystem &fs, const string &filename, const string &contents
 	auto flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
 	             FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE | extra_flags;
 	BufferedFileWriter writer(fs, filename, flags);
-	try {
-		writer.WriteData(const_data_ptr_cast(contents.data()), contents.size());
-		// a file system can report a failed write only when the file is synced or closed
-		writer.Sync();
-		writer.Close();
-	} catch (...) {
-		fs.TryRemoveFile(filename);
-		throw;
-	}
+	writer.WriteData(const_data_ptr_cast(contents.data()), contents.size());
+	writer.Sync();
+	writer.Close();
 }
 
 //! Writes a new RSA private key and a self-signed certificate for it, as PEM files.
@@ -145,15 +138,8 @@ void GenerateCertificate(FileSystem &fs, const string &cert_filename, const stri
 	auto key = GenerateKey();
 	auto certificate = CreateSelfSignedCertificate(*key);
 
-	// private: only its owner can read the key file, from the moment it is created
 	WriteNewFile(fs, private_key_filename, ToPem(*key), FileFlags::FILE_FLAGS_PRIVATE);
-	try {
-		WriteNewFile(fs, cert_filename, ToPem(*certificate));
-	} catch (...) {
-		// do not leave a key without its certificate behind
-		fs.TryRemoveFile(private_key_filename);
-		throw;
-	}
+	WriteNewFile(fs, cert_filename, ToPem(*certificate));
 }
 
 string ReadFile(FileSystem &fs, const string &filename) {

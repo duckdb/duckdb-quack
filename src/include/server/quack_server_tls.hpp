@@ -29,8 +29,7 @@ struct QuackServerCertificate {
 	string ReadPrivateKey(FileSystem &fs) const;
 	//! SHA-256 fingerprint of the certificate.
 	string Fingerprint(FileSystem &fs) const;
-	//! Adds the intermediate certificates in the text of the certificate file to what an OpenSSL server context
-	//! (an SSL_CTX) presents.
+	//! Adds the intermediate certificates in the PEM text to the TLS context.
 	void AddIntermediates(ssl_ctx_st &context, const string &certificate_pem) const;
 
 	string cert_file;
