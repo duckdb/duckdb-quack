@@ -13,9 +13,6 @@ statement ok
 SET quack_default_client_id='';
 
 # test/certs/chain holds a root CA, and a certificate for localhost that an intermediate CA issued: see its README.md.
-# The client trusts the root only, and does not pin a fingerprint.
-statement ok
-SET ca_cert_file='test/certs/chain/root.pem';
 
 # --- 1. ssl_cert_file with the server's certificate followed by the intermediate ---
 
@@ -28,7 +25,22 @@ select info['ssl_fingerprint'] from quack_server_list();
 ----
 23:F0:3A:86:8D:09:29:0D:FD:89:65:71:9C:98:DA:55:40:27:A6:8C:F5:7C:2A:C8:66:BD:3E:51:07:80:31:64
 
-# the server sends the intermediate along, which lets the client get from the server's certificate to the root
+statement ok
+call quack_stop(getvariable('srv').uri);
+
+# The rest has a client verify the server against the root. On Windows the client's TLS library also asks whether each
+# certificate was revoked, and rejects a test chain like this one, which names no place to ask.
+require notwindows
+
+# the client trusts the root only, and does not pin a fingerprint
+statement ok
+SET ca_cert_file='test/certs/chain/root.pem';
+
+# --- 2. the server sends the intermediate along, which lets the client get from its certificate to the root ---
+
+statement ok
+set variable srv = (select {'uri': listen_uri} from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/chain/fullchain.pem', ssl_key_file => 'test/certs/chain/leaf_key.pem'));
+
 query I
 from quack_query(getvariable('srv').uri, 'select 42', token => 'ssltoken', disable_ssl => false);
 ----
@@ -37,7 +49,7 @@ from quack_query(getvariable('srv').uri, 'select 42', token => 'ssltoken', disab
 statement ok
 call quack_stop(getvariable('srv').uri);
 
-# --- 2. the same server certificate on its own: the client is missing the intermediate ---
+# --- 3. the same server certificate on its own: the client is missing the intermediate ---
 
 statement ok
 set variable srv = (select {'uri': listen_uri} from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/chain/leaf.pem', ssl_key_file => 'test/certs/chain/leaf_key.pem'));
