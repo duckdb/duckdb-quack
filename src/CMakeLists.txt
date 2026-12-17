@@ -5,6 +5,7 @@ add_subdirectory(server)
 
 add_library(
   quack_library OBJECT
+  quack_affinity.cpp
   quack_rebalancer_core.cpp
   quack_rebalancer_sink.cpp
   quack_fetch_collector.cpp
