@@ -24,18 +24,38 @@ unique_ptr<SecretEntry> FindSingleSecret(ClientContext &context, CatalogTransact
 	return result;
 }
 
-//! The secret that was named, else the one whose scope best matches `path`. Returns nullptr when no secret
-//! matches, which is only possible without a name.
-unique_ptr<SecretEntry> Find(ClientContext &context, optional_ptr<const Value> secret_name, const string &path) {
+//! Returns the secret that has exactly this scope, if there is one.
+unique_ptr<SecretEntry> FindByScope(ClientContext &context, const QuackScope &scope) {
+	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
+	auto match = SecretManager::Get(context).LookupSecret(transaction, scope.ToString(), QuackSecret::TYPE);
+	if (!match.HasMatch()) {
+		return nullptr;
+	}
+	// The secret manager matches by prefix, so only accept the secret if it has the scope that was asked for.
+	for (auto &stored_scope : match.GetSecret().GetScope()) {
+		if (stored_scope == scope.ToString()) {
+			return std::move(match.secret_entry);
+		}
+	}
+	return nullptr;
+}
+
+//! The secret that was named, else the one with the most specific scope that covers the server at `address`.
+//! Returns nullptr when there is no such secret, which is only possible without a name.
+unique_ptr<SecretEntry> Find(ClientContext &context, optional_ptr<const Value> secret_name,
+                             const QuackAddress &address) {
+	if (!secret_name) {
+		// from the most to the least specific scope
+		for (auto &scope :
+		     {QuackScope::Server(address), QuackScope::Host(address), QuackScope(QuackScope::ALL_SERVERS)}) {
+			if (auto secret = FindByScope(context, scope)) {
+				return secret;
+			}
+		}
+		return nullptr;
+	}
 	auto &secret_manager = SecretManager::Get(context);
 	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
-	if (!secret_name) {
-		auto match = secret_manager.LookupSecret(transaction, path, QuackSecret::TYPE);
-		if (!match.HasMatch()) {
-			return nullptr;
-		}
-		return std::move(match.secret_entry);
-	}
 	auto name = secret_name->GetValue<string>();
 	if (name.empty()) {
 		throw InvalidInputException("secret cannot be empty");
@@ -117,12 +137,12 @@ QuackAddress QuackSecret::Resolve(ClientContext &context, const optional<QuackAd
                                   const optional<string> &token, optional_ptr<const Value> secret_name,
                                   unique_ptr<SecretEntry> &secret) {
 	if (address) {
-		secret = Find(context, secret_name, address->ToString());
+		secret = Find(context, secret_name, *address);
 		return *address;
 	}
 
 	QuackAddress default_address(QuackAddress::DEFAULT_URI);
-	secret = Find(context, secret_name, default_address.ToString());
+	secret = Find(context, secret_name, default_address);
 	if (token) {
 		// If a token is supplied without an address, use the default to prevent the client from sending the token to
 		// another configured address.

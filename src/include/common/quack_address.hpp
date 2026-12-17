@@ -45,7 +45,8 @@ public:
 	//! The URL the server listens on and the client sends its requests to, e.g. `https://localhost:9494`.
 	string HttpUrl(bool ssl) const;
 	//! The canonical spelling: `quack:host:port` in lower case, with an IPv6 host in brackets. This is the
-	//! spelling that is shown, and the one a secret is looked up by.
+	//! spelling that is shown, and the one a running server is registered under. A secret is looked up by the
+	//! scopes that cover the address, see QuackScope.
 	string ToString() const;
 
 private:
@@ -63,11 +64,16 @@ public:
 
 public:
 	explicit QuackScope(const string &scope);
+	//! The scope that covers the server at this address and no other.
+	static QuackScope Server(const QuackAddress &address);
+	//! The scope that covers every port of the host of this address.
+	static QuackScope Host(const QuackAddress &address);
 
 public:
 	//! The server the scope leads to: none if it covers every server, the default port if it names no port.
 	optional<QuackAddress> Address() const;
-	//! The canonical spelling: what QuackAddress::ToString() starts with for the servers the scope covers.
+	//! The canonical spelling: `quack:`, `quack:host` or `quack:host:port` in lower case, with an IPv6 host in
+	//! brackets. This is the spelling a scope is stored in.
 	const string &ToString() const;
 
 private:

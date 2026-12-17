@@ -136,6 +136,14 @@ QuackScope::QuackScope(const string &scope_p) : canonical(ALL_SERVERS) {
 	}
 }
 
+QuackScope QuackScope::Server(const QuackAddress &address) {
+	return QuackScope(address.ToString());
+}
+
+QuackScope QuackScope::Host(const QuackAddress &address) {
+	return QuackScope(ALL_SERVERS + UriHost(address.IPv6(), address.Host()));
+}
+
 optional<QuackAddress> QuackScope::Address() const {
 	if (canonical == ALL_SERVERS) {
 		return nullopt;
