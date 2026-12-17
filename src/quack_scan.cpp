@@ -26,37 +26,16 @@ static unique_ptr<FunctionData> QuackScanBind(ClientContext &context, TableFunct
 	}
 
 	auto query = input.inputs[1].GetValue<string>();
-	auto initial_uri = QuackUri(input.inputs[0].GetValue<string>());
+	QuackAddress address(input.inputs[0].GetValue<string>());
 
-	// no ssl on local by default
-	auto enable_ssl = !initial_uri.IsLocal();
-	auto disable_ssl_entry = input.named_parameters.find("disable_ssl");
-	if (disable_ssl_entry != input.named_parameters.end()) {
-		enable_ssl = !disable_ssl_entry->second.GetValue<bool>();
+	QuackClientParameters parameters;
+	for (auto &[name, value] : input.named_parameters) {
+		parameters.ParseOption(name, value);
 	}
-	// a pinned server certificate turns HTTPS on; the secret's pin (if any) is applied in ConnectToServer
-	string ssl_fingerprint;
-	auto fingerprint_entry = input.named_parameters.find("ssl_fingerprint");
-	if (fingerprint_entry != input.named_parameters.end() && !fingerprint_entry->second.IsNull()) {
-		ssl_fingerprint = fingerprint_entry->second.ToString();
-		if (!enable_ssl && disable_ssl_entry != input.named_parameters.end()) {
-			throw InvalidInputException("ssl_fingerprint pins the server's TLS certificate and cannot be combined "
-			                            "with disable_ssl");
-		}
-		enable_ssl = true;
-	}
+	string token;
+	auto endpoint = QuackClientEndpoint::Resolve(context, address, parameters, token);
 
 	auto bind_data = make_uniq<QuackScanBindData>();
-	auto server_uri = QuackUri(initial_uri.Uri(), enable_ssl);
-	if (!ssl_fingerprint.empty()) {
-		server_uri.SetSslFingerprint(ssl_fingerprint);
-	}
-
-	// An explicit token wins; otherwise ConnectToServer takes it from a quack secret scoped to this URI.
-	string token;
-	if (input.named_parameters.find("token") != input.named_parameters.end()) {
-		token = input.named_parameters["token"].GetValue<string>();
-	}
 	auto client_id_entry = input.named_parameters.find("client_id");
 	auto client_id = QuackClient::ResolveClientId(
 	    context, client_id_entry != input.named_parameters.end() ? &client_id_entry->second : nullptr);
@@ -64,7 +43,7 @@ static unique_ptr<FunctionData> QuackScanBind(ClientContext &context, TableFunct
 	auto heartbeat_timeout = QuackClient::ResolveHeartbeatTimeout(
 	    context, heartbeat_timeout_entry != input.named_parameters.end() ? &heartbeat_timeout_entry->second : nullptr);
 	bind_data->client_connection =
-	    QuackClient::ConnectToServer(context, server_uri, token, std::move(client_id), heartbeat_timeout);
+	    QuackClient::ConnectToServer(context, endpoint, token, std::move(client_id), heartbeat_timeout);
 	auto &client_connection = *bind_data->client_connection;
 
 	auto client_wrapper = client_connection.GetClient(context);
@@ -458,7 +437,7 @@ static OperatorPartitionData QuackScanGetPartitionData(ClientContext &, TableFun
 InsertionOrderPreservingMap<string> QuackScanToString(TableFunctionToStringInput &input) {
 	auto &bind_data = input.bind_data->Cast<QuackScanBindData>();
 	InsertionOrderPreservingMap<string> result;
-	result["Server"] = bind_data.client_connection->ServerURI().Uri();
+	result["Server"] = bind_data.client_connection->Endpoint().Address().ToString();
 	return result;
 }
 

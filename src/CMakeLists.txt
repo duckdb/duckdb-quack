@@ -1,8 +1,10 @@
 add_subdirectory(storage)
+add_subdirectory(client)
+add_subdirectory(common)
+add_subdirectory(server)
 
 add_library(
   quack_library OBJECT
-  quack_active_connections.cpp
   quack_rebalancer_core.cpp
   quack_rebalancer_sink.cpp
   quack_fetch_collector.cpp
@@ -21,10 +23,7 @@ add_library(
   quack_send_data.cpp
   quack_server.cpp
   quack_settings.cpp
-  quack_ssl_key_generator.cpp
-  quack_start_stop.cpp
   quack_storage.cpp
-  quack_uri.cpp
   quack_cancel.cpp
   serialize_quack_message.cpp)
 set(EXTENSION_SOURCES

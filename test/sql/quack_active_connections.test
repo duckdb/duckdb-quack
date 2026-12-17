@@ -22,6 +22,20 @@ select state from quack_active_connections();
 ----
 finished
 
+# a prepared statement lists the connections on every execution, not only on the first
+statement ok quack_db:quack_server_con
+prepare active_connections as select count(*) from quack_active_connections();
+
+query I quack_db:quack_server_con
+execute active_connections;
+----
+1
+
+query I quack_db:quack_server_con
+execute active_connections;
+----
+1
+
 loop i 0 3
 
 query II

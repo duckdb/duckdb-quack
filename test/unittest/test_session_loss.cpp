@@ -90,7 +90,8 @@ struct SessionFixture {
 	SessionFixture() : server_db(nullptr), server_con(server_db), client_db(nullptr), con(client_db) {
 		server_db.LoadStaticExtension(duckdb_extension_httpfs_describe);
 		server_db.LoadStaticExtension(duckdb_extension_quack_describe);
-		server = make_uniq<SessionTestServer>(*server_con.context, uri, "test-token");
+		QuackListenOptions options(endpoint.Address(), "test-token", QuackServerTlsConfig::Disabled());
+		server = make_uniq<SessionTestServer>(*server_con.context, options);
 		client_db.LoadStaticExtension(duckdb_extension_httpfs_describe);
 		client_db.LoadStaticExtension(duckdb_extension_quack_describe);
 		http = make_shared_ptr<SessionHTTPUtil>(*server);
@@ -99,7 +100,7 @@ struct SessionFixture {
 	}
 
 	shared_ptr<QuackClientConnection> Connect(idx_t timeout = 60) {
-		return QuackClient::ConnectToServer(*con.context, uri, "test-token", "", timeout);
+		return QuackClient::ConnectToServer(*con.context, endpoint, "test-token", "", timeout);
 	}
 
 	void Heartbeat(const shared_ptr<QuackClientConnection> &connection) {
@@ -110,7 +111,7 @@ struct SessionFixture {
 
 	DuckDB server_db;
 	Connection server_con;
-	QuackUri uri {"quack://localhost:1"};
+	QuackClientEndpoint endpoint = QuackClientEndpoint::Plain(QuackAddress("quack://localhost:1"), {});
 	unique_ptr<SessionTestServer> server;
 	DuckDB client_db;
 	Connection con;
