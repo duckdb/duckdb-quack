@@ -343,7 +343,7 @@ void GenerateKeys(ClientContext &context, TableFunctionInput &input, DataChunk &
 
 	output.data[0].Append(Value(cert.cert_file));
 	output.data[1].Append(Value(cert.key_file));
-	output.data[2].Append(Value(cert.Fingerprint()));
+	output.data[2].Append(Value(cert.Fingerprint(fs)));
 
 	auto directory = StringUtil::GetFilePath(cert.cert_file);
 	auto status = generated ? "Key files generated in %s" : "Key file(s) exist in %s - remove to recreate them";

@@ -11,6 +11,8 @@
 #include "duckdb/common/string.hpp"
 #include <cstdint>
 
+struct ssl_ctx_st;
+
 namespace duckdb {
 
 class ClientContext;
@@ -21,8 +23,14 @@ struct QuackServerCertificate {
 	static bool Exists(FileSystem &fs, const string &cert_file, const string &key_file);
 	static QuackServerCertificate GetOrGenerate(FileSystem &fs, const string &directory_p, bool &generated);
 
+	//! The certificate file, as PEM text: the server's certificate, followed by its intermediate certificates if any.
+	string ReadCertificate(FileSystem &fs) const;
+	//! The private key file, as PEM text.
+	string ReadPrivateKey(FileSystem &fs) const;
 	//! SHA-256 fingerprint of the certificate.
-	string Fingerprint() const;
+	string Fingerprint(FileSystem &fs) const;
+	//! Adds the intermediate certificates in the PEM text to the TLS context.
+	void AddIntermediates(ssl_ctx_st &context, const string &certificate_pem) const;
 
 	string cert_file;
 	string key_file;

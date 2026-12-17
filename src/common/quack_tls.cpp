@@ -3,28 +3,13 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/blob.hpp"
-#include "duckdb/common/unique_ptr.hpp"
 
 #include <openssl/evp.h>
 #include <openssl/x509.h>
-#include <openssl/pem.h>
 
 #include <cstring>
 
 namespace duckdb {
-
-string QuackTls::CertificateFingerprint(const string &cert_filename) {
-	unique_ptr<BIO, decltype(&BIO_free_all)> file(BIO_new_file(cert_filename.c_str(), "rb"), BIO_free_all);
-	if (!file) {
-		throw IOException("Failed to open certificate file %s", cert_filename);
-	}
-	unique_ptr<X509, decltype(&X509_free)> certificate(PEM_read_bio_X509(file.get(), nullptr, nullptr, nullptr),
-	                                                   X509_free);
-	if (!certificate) {
-		throw IOException("Failed to read a PEM certificate from %s", cert_filename);
-	}
-	return CertificateFingerprint(certificate.get());
-}
 
 string QuackTls::CertificateFingerprint(x509_st *certificate) {
 	unsigned char digest[EVP_MAX_MD_SIZE];

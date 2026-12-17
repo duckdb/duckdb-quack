@@ -186,15 +186,33 @@ void HttpQuackServer::ListenThread(HttpQuackServer *server, const string &listen
 	}
 }
 
+//! An HTTPS server that presents `certificate`.
+static unique_ptr<duckdb_httplib_openssl::SSLServer> CreateTlsServer(FileSystem &fs,
+                                                                     const QuackServerCertificate &certificate) {
+	auto certificate_pem = certificate.ReadCertificate(fs);
+	auto private_key_pem = certificate.ReadPrivateKey(fs);
+
+	duckdb_httplib_openssl::SSLServer::PemMemory pem {};
+	pem.cert_pem = certificate_pem.c_str();
+	pem.cert_pem_len = certificate_pem.size();
+	pem.key_pem = private_key_pem.c_str();
+	pem.key_pem_len = private_key_pem.size();
+	// so that a failure below is not reported with an error an earlier TLS call left behind on this thread
+	ERR_clear_error();
+	auto server = make_uniq<duckdb_httplib_openssl::SSLServer>(pem);
+	if (!server->is_valid()) {
+		throw IOException("Failed to set up TLS for the DuckDB Quack RPC server from certificate %s and key %s: %s",
+		                  certificate.cert_file, certificate.key_file,
+		                  duckdb_httplib_openssl::tls::error_string(server->ssl_last_error()));
+	}
+	certificate.AddIntermediates(*static_cast<SSL_CTX *>(server->tls_context()), certificate_pem);
+	return server;
+}
+
 HttpQuackServer::HttpQuackServer(ClientContext &context_p, const QuackListenOptions &options)
     : QuackServer(context_p, options) {
 	if (certificate) {
-		server =
-		    make_uniq<duckdb_httplib_openssl::SSLServer>(certificate->cert_file.c_str(), certificate->key_file.c_str());
-		if (!server->is_valid()) {
-			throw IOException("Failed to set up TLS for the DuckDB Quack RPC server from certificate %s and key %s",
-			                  certificate->cert_file, certificate->key_file);
-		}
+		server = CreateTlsServer(FileSystem::GetFileSystem(context_p), *certificate);
 	} else {
 		server = make_uniq<duckdb_httplib_openssl::Server>();
 	}

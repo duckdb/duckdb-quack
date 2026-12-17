@@ -208,8 +208,9 @@ QuackServer::QuackServer(ClientContext &context_p, const QuackListenOptions &opt
     : db_ptr(context_p.db), address(options.Address()), token(options.Token()) {
 	auto &tls = options.Tls();
 	if (tls.Enabled()) {
-		certificate = tls.ResolveCertificate(FileSystem::GetFileSystem(context_p));
-		certificate_fingerprint = certificate->Fingerprint();
+		auto &fs = FileSystem::GetFileSystem(context_p);
+		certificate = tls.ResolveCertificate(fs);
+		certificate_fingerprint = certificate->Fingerprint(fs);
 	}
 	server_hmac_key = QuackRandomToken(*context_p.db);
 }
