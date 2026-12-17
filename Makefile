@@ -13,4 +13,17 @@ include extension-ci-tools/makefiles/duckdb_extension.Makefile
 include extension-ci-tools/makefiles/vcpkg.Makefile
 
 # Exercise the client-id environment test with each test runner.
-test_release test_debug: export QUACK_CLIENT_ID=quack_env_client_id
+test_release test_debug test_reldebug: export QUACK_CLIENT_ID=quack_env_client_id
+
+.PHONY: test_quack_release test_quack_debug test_quack_reldebug
+# Artifact-only runs contain the SQL test runner, not extension C++ test binaries.
+ifeq ($(CI_EXTENSION_ARTIFACT_DIR),)
+test_release: test_quack_release
+test_debug: test_quack_debug
+test_reldebug: test_quack_reldebug
+endif
+
+test_quack_release test_quack_debug test_quack_reldebug:
+	@if [ "$(SKIP_TESTS)" != "1" ]; then \
+		./build/$(patsubst test_quack_%,%,$@)/test/unittest_quack; \
+	fi
