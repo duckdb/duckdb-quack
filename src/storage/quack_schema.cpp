@@ -82,10 +82,11 @@ WITH RECURSIVE schema_tree AS (
 	WHERE parent_schema_oid IS NULL
 )";
 	if (!schema_filter.empty()) {
-		// Identifiers fold ASCII letters only; SQL lower() would also conflate distinct Unicode names.
-		query += StringUtil::Format(
-		    "AND translate(schema_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') = %s\n",
-		    SQLString(StringUtil::Lower(schema_filter)));
+		// Identifiers fold ASCII letters only. Ignore the server's default collation.
+		query +=
+		    StringUtil::Format("AND translate(schema_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') "
+		                       "COLLATE \"binary\" = %s\n",
+		                       SQLString(StringUtil::Lower(schema_filter)));
 	}
 	query += R"(
 	UNION ALL

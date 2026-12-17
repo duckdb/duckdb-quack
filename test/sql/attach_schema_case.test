@@ -40,7 +40,10 @@ select col0 from scoped.wanted.child.t;
 statement ok
 detach scoped;
 
-# DuckDB treats these Unicode letters as distinct identifiers.
+# Identifier matching stays bytewise outside ASCII even with a case-insensitive server collation.
+statement ok quack_db:quack_server_con
+SET GLOBAL default_collation = 'nocase';
+
 statement ok quack_db:quack_server_con
 create schema "ÄWanted";
 
