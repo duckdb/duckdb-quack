@@ -93,11 +93,15 @@ public:
 		});
 		const auto port = server->bind_to_any_port("127.0.0.1");
 		REQUIRE(port > 0);
-		uri = make_uniq<QuackUri>("quack://127.0.0.1:" + std::to_string(port));
-		uri->SetSsl(tls);
-		if (tls && !legacy) {
-			uri->SetSslFingerprint(
-			    "2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA");
+		QuackAddress address("quack://127.0.0.1:" + std::to_string(port));
+		if (!tls) {
+			endpoint = QuackClientEndpoint::Plain(address, {});
+		} else if (legacy) {
+			endpoint = QuackClientEndpoint::Tls(address, {});
+		} else {
+			endpoint = QuackClientEndpoint::PinnedTls(
+			    address,
+			    "2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA", {});
 		}
 		worker = std::thread([this] { server->listen_after_bind(); });
 	}
@@ -139,7 +143,7 @@ public:
 
 	DuckDB db;
 	Connection con;
-	unique_ptr<QuackUri> uri;
+	optional<QuackClientEndpoint> endpoint;
 
 private:
 	unique_ptr<duckdb_httplib_openssl::Server> server;
@@ -206,7 +210,7 @@ TEST_CASE("Quack cleanup remains available with an invalid configured data timeo
 	const auto timeout = GENERATE(idx_t(0), idx_t(2147484), idx_t(1) << 63);
 	CAPTURE(transport, timeout);
 	ControlServer server(transport == 1 || transport == 3, transport >= 2);
-	auto client = QuackClient::GetClient(*server.db.instance, *server.uri);
+	auto client = QuackClient::GetClient(*server.db.instance, *server.endpoint);
 	server.db.instance->config.SetOptionByName("quack_http_timeout", Value::UBIGINT(timeout));
 	for (auto type : {MessageType::HEARTBEAT_REQUEST, MessageType::CANCEL_REQUEST, MessageType::DISCONNECT_MESSAGE}) {
 		REQUIRE_NOTHROW(client->Request<SuccessResponse>(*server.con.context, ControlMessage(type)));
@@ -225,7 +229,7 @@ TEST_CASE("Quack control requests time out independently of their caller", "[qua
 	const auto transport = GENERATE(0, 1, 2, 3);
 	CAPTURE(transport);
 	ControlServer server(transport == 1 || transport == 3, transport >= 2);
-	auto client = QuackClient::GetClient(*server.db.instance, *server.uri);
+	auto client = QuackClient::GetClient(*server.db.instance, *server.endpoint);
 	auto type = MessageType::CANCEL_REQUEST;
 	bool body = false;
 	SECTION("cancel before headers") {
@@ -259,7 +263,8 @@ TEST_CASE("Quack shutdown joins a stalled heartbeat within its control budget", 
 	CAPTURE(transport);
 	ControlServer server(transport == 1 || transport == 3, transport >= 2);
 	server.Stall(MessageType::HEARTBEAT_REQUEST);
-	auto connection = QuackClient::ConnectToServer(*server.con.context, *server.uri, "test-token", "test-client", 1);
+	auto connection =
+	    QuackClient::ConnectToServer(*server.con.context, *server.endpoint, "test-token", "test-client", 1);
 	const auto started = server.WaitUntilStarted();
 	auto stopped = std::async(std::launch::async, [&] { connection.reset(); });
 	const auto completed = stopped.wait_for(milliseconds(3500)) == std::future_status::ready;
@@ -274,7 +279,7 @@ TEST_CASE("Quack control timeouts do not shorten later data requests", "[quack][
 	CAPTURE(transport);
 	ControlServer server(transport == 1 || transport == 3, transport >= 2);
 	server.Stall(MessageType::CANCEL_REQUEST);
-	auto client = QuackClient::GetClient(*server.db.instance, *server.uri);
+	auto client = QuackClient::GetClient(*server.db.instance, *server.endpoint);
 	auto result = std::async(std::launch::async, [&] {
 		return client->Request<SuccessResponse>(nullptr, ControlMessage(MessageType::CANCEL_REQUEST));
 	});
@@ -292,7 +297,7 @@ TEST_CASE("Quack control timeouts do not shorten later data requests", "[quack][
 TEST_CASE("Quack control budget includes waiting for its client lock", "[quack][control_timeout]") {
 	ControlServer server(false);
 	server.Stall(MessageType::PREPARE_REQUEST);
-	auto client = QuackClient::GetClient(*server.db.instance, *server.uri);
+	auto client = QuackClient::GetClient(*server.db.instance, *server.endpoint);
 	auto data = std::async(std::launch::async, [&] {
 		return client->Request<SuccessResponse>(
 		    nullptr, make_uniq<PrepareRequestMessage>("control-test-session", "SELECT 1", hugeint_t(43)));
@@ -315,7 +320,7 @@ TEST_CASE("Quack control requests respect a shorter configured HTTP timeout", "[
 	ControlServer server(transport == 1 || transport == 3, transport >= 2);
 	REQUIRE_FALSE(server.con.Query("SET quack_http_timeout=1")->HasError());
 	server.Stall(MessageType::HEARTBEAT_REQUEST);
-	auto client = QuackClient::GetClient(*server.db.instance, *server.uri);
+	auto client = QuackClient::GetClient(*server.db.instance, *server.endpoint);
 	// An expired caller deadline must not prevent the maintenance request from being sent.
 	server.con.context->query_deadline = 1;
 	auto result = std::async(std::launch::async, [&] {
@@ -333,7 +338,7 @@ TEST_CASE("A successful heartbeat does not shorten later data requests", "[quack
 	const auto transport = GENERATE(0, 1, 2, 3);
 	CAPTURE(transport);
 	ControlServer server(transport == 1 || transport == 3, transport >= 2);
-	auto client = QuackClient::GetClient(*server.db.instance, *server.uri);
+	auto client = QuackClient::GetClient(*server.db.instance, *server.endpoint);
 	REQUIRE(client->Request<SuccessResponse>(nullptr, ControlMessage(MessageType::HEARTBEAT_REQUEST)));
 	server.DelayData(milliseconds(2500));
 	CHECK(client->Request<SuccessResponse>(
@@ -365,7 +370,7 @@ TEST_CASE("Closing a database drains its heartbeat without extending database li
 			REQUIRE_FALSE(con.Query("SET GLOBAL enable_server_cert_verification=false")->HasError());
 		}
 		con.BeginTransaction();
-		auto connection = QuackClient::ConnectToServer(*con.context, *server.uri, "test-token", "test-client", 1);
+		auto connection = QuackClient::ConnectToServer(*con.context, *server.endpoint, "test-token", "test-client", 1);
 		client_db->instance->GetObjectCache().Put("quack_control_test",
 		                                          make_shared_ptr<DatabaseOwnedConnection>(std::move(connection)));
 	}
@@ -389,6 +394,6 @@ TEST_CASE("Quack control timeout can be increased for a slow peer", "[quack][con
 	ControlServer server(transport == 1 || transport == 3, transport >= 2);
 	REQUIRE_FALSE(server.con.Query("SET quack_control_timeout=4")->HasError());
 	server.DelayData(milliseconds(2500), MessageType::HEARTBEAT_REQUEST);
-	auto client = QuackClient::GetClient(*server.db.instance, *server.uri);
+	auto client = QuackClient::GetClient(*server.db.instance, *server.endpoint);
 	CHECK(client->Request<SuccessResponse>(nullptr, ControlMessage(MessageType::HEARTBEAT_REQUEST)));
 }

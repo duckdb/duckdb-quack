@@ -1,0 +1,48 @@
+#include "common/quack_common_functions.hpp"
+
+#include "common/quack_address.hpp"
+#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
+
+namespace duckdb {
+
+namespace {
+//===--------------------------------------------------------------------===//
+// UriParser
+//===--------------------------------------------------------------------===//
+void UriParser(const DataChunk &args, ExpressionState &, Vector &result) {
+	if (!args.AllConstant()) {
+		throw InvalidInputException("quack_uri_parser expects all arguments to be constant");
+	}
+	QuackAddress address(args.GetValue(0, 0).GetValue<string>());
+	auto ssl = args.GetValue(1, 0).GetValue<bool>();
+
+	result.SetValue(0, Value::STRUCT({{"host", Value(address.Host())},
+	                                  {"port", Value::USMALLINT(address.Port())},
+	                                  {"ipv6", Value::BOOLEAN(address.IPv6())},
+	                                  {"ssl", Value::BOOLEAN(ssl)},
+	                                  {"url", Value(address.HttpUrl(ssl))}}));
+	result.SetVectorType(VectorType::CONSTANT_VECTOR);
+}
+
+//===--------------------------------------------------------------------===//
+// Function creation
+//===--------------------------------------------------------------------===//
+ScalarFunction ParseUriFunction() {
+	ScalarFunction function("quack_uri_parser", {LogicalType::VARCHAR, LogicalType::BOOLEAN},
+	                        LogicalType::STRUCT({{"host", LogicalType::VARCHAR},
+	                                             {"port", LogicalType::USMALLINT},
+	                                             {"ipv6", LogicalType::BOOLEAN},
+	                                             {"ssl", LogicalType::BOOLEAN},
+	                                             {"url", LogicalType::VARCHAR}}),
+	                        UriParser);
+	function.SetFallible();
+	return function;
+}
+} // namespace
+
+void QuackCommonFunctions::Register(ExtensionLoader &loader) {
+	loader.RegisterFunction(ParseUriFunction());
+}
+
+} // namespace duckdb

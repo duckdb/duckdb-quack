@@ -132,7 +132,8 @@ TEST_CASE("Quack cancellation preserves transaction finalization and connection 
 	server_db.LoadStaticExtension(duckdb_extension_httpfs_describe);
 	server_db.LoadStaticExtension(duckdb_extension_quack_describe);
 	Connection server_con(server_db);
-	LoopbackQuackServer server(*server_con.context, QuackUri("quack://localhost:1"), "test-token");
+	QuackListenOptions options(QuackAddress("quack://localhost:1"), "test-token", QuackServerTlsConfig::Disabled());
+	LoopbackQuackServer server(*server_con.context, options);
 	DuckDB client_db(nullptr);
 	client_db.LoadStaticExtension(duckdb_extension_httpfs_describe);
 	client_db.LoadStaticExtension(duckdb_extension_quack_describe);

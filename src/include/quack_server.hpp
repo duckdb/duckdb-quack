@@ -6,13 +6,14 @@
 #include "duckdb/common/chrono.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/unordered_map.hpp"
 
 #include "quack_result_cache.hpp"
-#include "quack_uri.hpp"
+#include "server/quack_listen_options.hpp"
 
 #include "httplib.hpp" // TODO forward declare
 
@@ -128,7 +129,7 @@ struct CacheExpiresLater {
 
 class QuackServer {
 public:
-	explicit QuackServer(ClientContext &context_p, const QuackUri &uri_p, const string &token_p);
+	QuackServer(ClientContext &context_p, const QuackListenOptions &options);
 	virtual ~QuackServer();
 
 	//! Stop accepting new connections (close the listener socket) without
@@ -149,23 +150,26 @@ public:
 
 	string GenerateConnectionId();
 
-	//! Throw InvalidInputException if `token` doesn't meet requirements(currently, length >= 4)
-	static void ValidateToken(const string &token);
-
 	vector<QuackConnectionSnapshot> GetActiveConnectionSnap();
 
 	const string &Token() {
 		return token;
 	}
 
-	const QuackUri &ListenUri() const {
-		return uri;
+	//! Where the server listens. For a server started on port 0, this has the port it was given.
+	const QuackAddress &ListenAddress() const {
+		return address;
 	}
 
-	//! SHA-256 fingerprint of the certificate served over HTTPS, empty for plain HTTP. Clients pin it
-	//! with ssl_fingerprint.
-	const string &SslFingerprint() const {
-		return ssl_fingerprint;
+	//! Whether the server listens over HTTPS.
+	bool TlsEnabled() const {
+		return certificate.has_value();
+	}
+
+	//! SHA-256 fingerprint of the certificate served over HTTPS, as computed when the server started; empty
+	//! for plain HTTP. Clients pin it with ssl_fingerprint.
+	const string &CertificateFingerprint() const {
+		return certificate_fingerprint;
 	}
 
 	idx_t ActiveConnectionCount() {
@@ -198,8 +202,10 @@ protected:
 	mutex cache_expiry_mutex;
 	std::priority_queue<CacheExpiryEntry, vector<CacheExpiryEntry>, CacheExpiresLater> cache_expiry_queue;
 
-	QuackUri uri;
-	string ssl_fingerprint;
+	//! A transport that was asked for port 0 stores the port it was given here.
+	QuackAddress address;
+	//! The certificate served over HTTPS; unset for plain HTTP.
+	optional<QuackServerCertificate> certificate;
 
 private:
 	bool RenewConnectionLease(const string &connection_id, const shared_ptr<QuackConnection> &connection);
@@ -207,6 +213,7 @@ private:
 	//! Destroys reaped caches on a one-shot detached thread so no response waits on their teardown
 	void DestroyCachesDetached(vector<unique_ptr<QuackResultCache>> doomed);
 
+	string certificate_fingerprint;
 	string token;
 	//! Per-server random key that seeds the HMAC for client_id_hash.
 	string server_hmac_key;
@@ -214,10 +221,8 @@ private:
 
 class HttpQuackServer : public QuackServer {
 public:
-	//! Listens over HTTPS when `uri_p.Ssl()`, using the PEM files given (both or neither); without them
-	//! the default self-signed pair in DuckDB's certificate directory is used, generated on first use.
-	HttpQuackServer(ClientContext &context_p, const QuackUri &uri_p, const string &token_p,
-	                const string &ssl_cert_file = string(), const string &ssl_key_file = string());
+	//! Listens on `options.Address()`, over HTTPS when its TLS config is enabled.
+	HttpQuackServer(ClientContext &context_p, const QuackListenOptions &options);
 
 	void StopAccepting() override;
 	void Close() override;

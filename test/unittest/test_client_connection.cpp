@@ -22,8 +22,8 @@ struct CancelState {
 
 class TestQuackClient : public QuackClient {
 public:
-	TestQuackClient(DatabaseInstance &db, const QuackUri &uri, CancelState &state_p)
-	    : QuackClient(db, uri), state(state_p) {
+	TestQuackClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p, CancelState &state_p)
+	    : QuackClient(db, endpoint_p), state(state_p) {
 	}
 
 	string PostRaw(optional_ptr<ClientContext>, const_data_ptr_t, idx_t) override {
@@ -132,7 +132,7 @@ TEST_CASE("Quack control requests reinitialize the transport with the current lo
 	auto http = make_shared_ptr<ReinitializingHTTPUtil>();
 	http->interrupt_requests = false;
 	db.instance->config.SetHTTPUtil(http);
-	HttpsQuackClient client(*db.instance, QuackUri("quack://localhost:1"));
+	HttpsQuackClient client(*db.instance, QuackClientEndpoint::Plain(QuackAddress("quack://localhost:1"), {}));
 
 	client.SetRequestLogger(con.context->GetContext().GetLoggerPtr());
 	REQUIRE(client.Request<SuccessResponse>(
@@ -166,7 +166,7 @@ TEST_CASE("Quack HTTP requests preserve interruption and leave cleanup runnable"
 	con.BeginTransaction();
 	auto http = make_shared_ptr<InterruptHTTPUtil>();
 	db.instance->config.SetHTTPUtil(http);
-	HttpsQuackClient client(*db.instance, QuackUri("quack://localhost:1"));
+	HttpsQuackClient client(*db.instance, QuackClientEndpoint::Plain(QuackAddress("quack://localhost:1"), {}));
 	SECTION("decoded request") {
 		CHECK_THROWS_AS(client.Request<SuccessResponse>(
 		                    *con.context, make_uniq<PrepareRequestMessage>("test-session", "SELECT 1", hugeint_t(1))),
@@ -195,11 +195,11 @@ TEST_CASE("Quack HTTP requests preserve interruption and leave cleanup runnable"
 TEST_CASE("A pending cancel does not block the client cache", "[quack][intraquery]") {
 	DuckDB db(nullptr);
 	Connection context(db);
-	QuackUri uri("quack://localhost:1");
+	auto endpoint = QuackClientEndpoint::Plain(QuackAddress("quack://localhost:1"), {});
 	CancelState state;
 	auto started = state.started.get_future();
 	auto connection = make_shared_ptr<QuackClientConnection>(
-	    *db.instance, make_uniq<TestQuackClient>(*db.instance, uri, state), uri, "test-connection", 60);
+	    *db.instance, make_uniq<TestQuackClient>(*db.instance, endpoint, state), endpoint, "test-connection", 60);
 	std::exception_ptr cancel_error;
 	std::thread cancel([&] {
 		try {
@@ -216,7 +216,7 @@ TEST_CASE("A pending cancel does not block the client cache", "[quack][intraquer
 	std::thread heartbeat([&] {
 		try {
 			// Return another client, then check it out as the heartbeat worker does.
-			connection->StoreClient(make_uniq<TestQuackClient>(*db.instance, uri, state));
+			connection->StoreClient(make_uniq<TestQuackClient>(*db.instance, endpoint, state));
 			auto client = connection->GetClient(*context.context);
 			client->GetClient().Request<SuccessResponse>(
 			    nullptr, make_uniq<HeartbeatRequestMessage>(connection->ConnectionId()));
