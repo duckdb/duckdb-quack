@@ -1,6 +1,5 @@
 #pragma once
 
-#include "duckdb/common/http_util.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/logging/logger.hpp"
@@ -11,19 +10,20 @@
 #include "quack_log.hpp"
 #include "quack_periodic_worker.hpp"
 
-#include "httplib.hpp"
-
 namespace duckdb {
 class QuackClientConnection;
+class QuackTransport;
 struct QuackClientWrapper;
 
 //! The active query's id, for log correlation. Invalid when no query runs (e.g. transaction start).
 optional_idx QuackActiveClientQueryId(ClientContext &context);
 
+//! Sends Quack messages to one endpoint and returns the responses. How the bytes travel is the transport's
+//! business (see QuackTransport); everything else about a request happens here, once.
 class QuackClient {
 public:
-	QuackClient(DatabaseInstance &db_p, const QuackClientEndpoint &endpoint_p);
-	virtual ~QuackClient();
+	QuackClient(DatabaseInstance &db_p, const QuackClientEndpoint &endpoint_p, unique_ptr<QuackTransport> transport_p);
+	~QuackClient();
 
 	template <class TARGET>
 	unique_ptr<TARGET> Request(optional_ptr<ClientContext> context, unique_ptr<QuackMessage> request_message) {
@@ -52,14 +52,13 @@ public:
 	//! POST already-serialized request bytes and return the raw response body, throwing on transport failure.
 	//! Lets an async sender serialize on a producer thread and perform the blocking POST from the ASYNC pool;
 	//! pass context=nullptr when called off the execution thread (parameters fall back to the database).
-	virtual string PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) = 0;
+	string PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size);
 
 	//! Best-effort teardown hint: bound the transport for subsequent (final DisconnectMessage) requests so a
 	//! gone/half-open peer cannot block the destructor for the full, possibly hour-long, request timeout.
-	//! Default no-op; the HTTPS client caps the timeout and skips retries. Not thread-safe — call on a client
-	//! that is being torn down and will issue at most one more request.
-	virtual void PrepareTeardownRequest() {
-	}
+	//! The transport caps the timeout and skips retries. Not thread-safe — call on a client that is being
+	//! torn down and will issue at most one more request.
+	void PrepareTeardownRequest();
 
 	//! Encode a request (inject client_query_id when a query is active, then serialize) into `out`.
 	//! Protocol-level and lock-free; the caller owns `out` and any locking around it.
@@ -96,10 +95,15 @@ public:
 	//! Heartbeat leases must have a positive timeout.
 	static void ValidateHeartbeatTimeout(idx_t heartbeat_timeout_seconds);
 
-protected:
+private:
+	unique_ptr<QuackMessage> RequestInternal(optional_ptr<ClientContext> context,
+	                                         unique_ptr<QuackMessage> request_message);
+	//! POST bytes assuming request_mutex is already held.
+	string PostRawLocked(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size);
 	//! Resolve the logger for a request: the context (per-query) logger when available, else the db logger.
 	Logger &GetRequestLogger(optional_ptr<ClientContext> context);
 
+private:
 	mutex request_mutex;
 	MemoryStream write_stream;
 	DatabaseInstance &db;
@@ -108,10 +112,11 @@ protected:
 	shared_ptr<Logger> request_logger;
 	//! See SetOwnerConnection
 	optional_ptr<const QuackClientConnection> owner_connection;
-
-private:
-	virtual unique_ptr<QuackMessage> RequestInternal(optional_ptr<ClientContext> context,
-	                                                 unique_ptr<QuackMessage> request_message) = 0;
+	//! Set by PrepareTeardownRequest(): the requests from here on are the final best-effort DisconnectMessage,
+	//! which the transport must not let hang on a dead peer.
+	bool teardown_request = false;
+	//! Carries the bytes; used with request_mutex held.
+	unique_ptr<QuackTransport> transport;
 };
 
 class QuackClientConnection : public enable_shared_from_this<QuackClientConnection> {
@@ -178,58 +183,6 @@ struct QuackClientWrapper {
 private:
 	unique_ptr<QuackClient> client;
 	shared_ptr<const QuackClientConnection> client_connection;
-};
-
-class HttpsQuackClient : public QuackClient {
-public:
-	static constexpr uint64_t HTTP_TIMEOUT_SECONDS = 86400;
-
-	HttpsQuackClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p);
-	~HttpsQuackClient() override;
-
-	string PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) override;
-	void PrepareTeardownRequest() override;
-
-private:
-	unique_ptr<QuackMessage> RequestInternal(optional_ptr<ClientContext> context,
-	                                         unique_ptr<QuackMessage> request_message) override;
-	//! POST bytes assuming request_mutex is already held.
-	string PostRawLocked(const_data_ptr_t data, idx_t size);
-	//! Lazily initialise http_params (context-aware) and attach request_logger; assumes request_mutex is held.
-	void EnsureHttpParams(optional_ptr<ClientContext> context);
-
-private:
-	unique_ptr<HTTPParams> http_params;
-	//! The extra HTTP headers of the endpoint, sent with every request.
-	HTTPHeaders extra_headers;
-	//! Persistent keep-alive HTTP client: reused across requests so the TCP connection (and its
-	//! warm congestion window) survives between POSTs; replaced by the retry path on dead sockets.
-	unique_ptr<HTTPClient> http_client;
-	//! Set by PrepareTeardownRequest(): cap the transport timeout and drop retries so the final
-	//! best-effort DisconnectMessage cannot hang the destructor on a dead peer.
-	bool teardown_request = false;
-};
-
-//! HTTPS client that trusts exactly one server certificate, the one whose SHA-256 fingerprint the endpoint
-//! pins (ssl_fingerprint), instead of the CA chain. Self-signed quack_serve certificates never verify
-//! against a CA, so this is how a client authenticates such a server. Talks httplib+OpenSSL directly:
-//! the httpfs transport has no pinning hook.
-class PinnedHttpsQuackClient : public QuackClient {
-public:
-	PinnedHttpsQuackClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p);
-	~PinnedHttpsQuackClient() override;
-
-	string PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) override;
-	void PrepareTeardownRequest() override;
-
-private:
-	unique_ptr<QuackMessage> RequestInternal(optional_ptr<ClientContext> context,
-	                                         unique_ptr<QuackMessage> request_message) override;
-	//! POST bytes assuming request_mutex is already held.
-	string PostRawLocked(const_data_ptr_t data, idx_t size);
-
-private:
-	unique_ptr<duckdb_httplib_openssl::Client> https_client;
 };
 
 } // namespace duckdb

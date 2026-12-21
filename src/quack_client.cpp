@@ -5,10 +5,8 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 
-#include <openssl/ssl.h>
-#include <openssl/x509.h>
-
-#include "common/quack_tls.hpp"
+#include "client/quack_http_util_transport.hpp"
+#include "client/quack_pinned_transport.hpp"
 #include "quack_client.hpp"
 #include "quack_session_state.hpp"
 
@@ -29,8 +27,10 @@ void QuackClientConnection::CancelQuery(hugeint_t query_uuid) {
 	client->Request<SuccessResponse>(nullptr, make_uniq<CancelRequestMessage>(connection_id, query_uuid));
 }
 
-QuackClient::QuackClient(DatabaseInstance &db_p, const QuackClientEndpoint &endpoint_p)
-    : db(db_p), endpoint(endpoint_p) {
+QuackClient::QuackClient(DatabaseInstance &db_p, const QuackClientEndpoint &endpoint_p,
+                         unique_ptr<QuackTransport> transport_p)
+    : db(db_p), endpoint(endpoint_p), transport(std::move(transport_p)) {
+	D_ASSERT(transport);
 }
 
 QuackClient::~QuackClient() {
@@ -83,183 +83,31 @@ void QuackClient::LogRequest(Logger &logger, MessageType request_type, const str
 	logger.WriteLog(QuackLogType::NAME, QuackLogType::LEVEL, msg);
 }
 
-HttpsQuackClient::HttpsQuackClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p)
-    : QuackClient(db, endpoint_p) {
-	for (auto &header : endpoint.ExtraHttpHeaders()) {
-		extra_headers.Insert(header.first, header.second);
-	}
-}
-
-HttpsQuackClient::~HttpsQuackClient() {
-}
-
-string HttpsQuackClient::PostRawLocked(const_data_ptr_t data, idx_t size) {
-	D_ASSERT(http_params);
-	auto &http_util = HTTPUtil::Get(db);
-	auto request_url = endpoint.HttpUrl() + "/quack";
-	HTTPHeaders headers = extra_headers;
-	PostRequestInfo post_request(request_url, headers, *http_params, data, size);
-	unique_ptr<HTTPResponse> response;
-	try {
-		response = http_util.Request(post_request, http_client);
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		throw IOException("Failed to send message: %s", error.Message());
-	}
-	if (!response || !response->Success()) {
-		string error = response ? response->GetError() : "no response";
-		throw IOException("Failed to send message: %s", error);
-	}
-	return std::move(post_request.buffer_out);
-}
-
-void HttpsQuackClient::EnsureHttpParams(optional_ptr<ClientContext> context) {
-	if (!http_params) {
-		auto &http_util = HTTPUtil::Get(db);
-		auto request_url = endpoint.HttpUrl() + "/quack";
-		if (context && context->transaction.HasActiveTransaction()) {
-			http_params = http_util.InitializeParameters(*context, request_url);
-		} else {
-			http_params = http_util.InitializeParameters(db, request_url);
-		}
-	}
-	http_params->timeout = HTTP_TIMEOUT_SECONDS;
-	http_params->retries = 0;
-	// http_params is cached across checkouts; re-scope its logger each request so a context-less
-	// teardown on a pooled client never logs under a prior query's scope.
-	if (request_logger) {
-		if (http_params->logger != request_logger) {
-			http_params->logger = request_logger;
-		}
-	} else if (!context) {
-		http_params->logger.reset();
-	}
-	if (teardown_request) {
-		// The final DisconnectMessage is best-effort. The transport derives its timeout from
-		// http_params->timeout, which a caller may have set very high (e.g. an hour) for long-running
-		// task dispatch. Against a gone or half-open peer at teardown that would block the destructor for
-		// the whole timeout, so cap it hard and drop retries — a couple of seconds, then give up.
-		http_params->timeout = 2;
-		http_params->timeout_usec = 0;
-		http_params->retries = 0;
-	}
-}
-
-void HttpsQuackClient::PrepareTeardownRequest() {
+void QuackClient::PrepareTeardownRequest() {
 	teardown_request = true;
 }
 
-string HttpsQuackClient::PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) {
+string QuackClient::PostRawLocked(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) {
+	// Every request passes here, whatever the transport: this is where a check or a setting belongs that has
+	// to hold for both (today they differ in content type, timeouts and the enable_external_access check).
+	QuackTransportRequest request {data, size, context, request_logger, teardown_request};
+	return transport->Post(request);
+}
+
+string QuackClient::PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) {
 	lock_guard<mutex> guard(request_mutex);
-	EnsureHttpParams(context);
-	return PostRawLocked(data, size);
+	return PostRawLocked(context, data, size);
 }
 
-unique_ptr<QuackMessage> HttpsQuackClient::RequestInternal(optional_ptr<ClientContext> context,
-                                                           unique_ptr<QuackMessage> request_message) {
-	D_ASSERT(request_message);
-
-	lock_guard<mutex> guard(request_mutex);
-	EnsureHttpParams(context);
-
-	auto start_time = QuackNowMillis();
-	EncodeRequest(context, *request_message, write_stream);
-	auto response_body = PostRawLocked(write_stream.GetData(), write_stream.GetPosition());
-	auto response_message = DecodeResponse(response_body);
-	auto duration_ms = QuackNowMillis() - start_time;
-
-	string error;
-	if (response_message->Type() == MessageType::ERROR_RESPONSE) {
-		error = response_message->Cast<ErrorResponse>().ErrorMessage();
-	}
-	LogRequest(GetRequestLogger(context), request_message->Type(), request_message->ConnectionId(),
-	           request_message->ClientQueryId(), request_message->LoggableQuery(), duration_ms,
-	           response_message->Type(), error);
-
-	return response_message;
-}
-
-PinnedHttpsQuackClient::PinnedHttpsQuackClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p)
-    : QuackClient(db, endpoint_p) {
-	D_ASSERT(endpoint.Ssl() && !endpoint.SslFingerprint().empty());
-	https_client = make_uniq<duckdb_httplib_openssl::Client>(endpoint.HttpUrl());
-	// The pin is the whole trust decision: accept exactly the certificate with this fingerprint, reject
-	// anything else. Accepting here also skips the CA and hostname checks, which a self-signed
-	// certificate cannot pass anyway.
-	auto expected_fingerprint = endpoint.SslFingerprint();
-	https_client->set_session_verifier([expected_fingerprint](duckdb_httplib_openssl::tls::session_t session)
-	                                       -> duckdb_httplib_openssl::SSLVerifierResponse {
-		auto ssl = static_cast<SSL *>(session);
-		auto cert = SSL_get1_peer_certificate(ssl);
-		if (!cert) {
-			return duckdb_httplib_openssl::SSLVerifierResponse::CertificateRejected;
-		}
-		auto fingerprint = QuackTls::NormalizeFingerprint(QuackTls::CertificateFingerprint(cert));
-		X509_free(cert);
-		return fingerprint == expected_fingerprint ? duckdb_httplib_openssl::SSLVerifierResponse::CertificateAccepted
-		                                           : duckdb_httplib_openssl::SSLVerifierResponse::CertificateRejected;
-	});
-	duckdb_httplib_openssl::Headers extra_headers;
-	for (auto &header : endpoint.ExtraHttpHeaders()) {
-		extra_headers.insert(header);
-	}
-	https_client->set_default_headers(std::move(extra_headers));
-	https_client->set_keep_alive(true);
-	https_client->set_tcp_nodelay(true);
-	// Same knob the httpfs transport honors, so a caller that raised http_timeout for long requests
-	// gets the same bound here (seconds).
-	Value timeout_val;
-	if (db.TryGetCurrentSetting("http_timeout", timeout_val) && !timeout_val.IsNull()) {
-		auto timeout_seconds = NumericCast<time_t>(timeout_val.GetValue<uint64_t>());
-		https_client->set_connection_timeout(timeout_seconds, 0);
-		https_client->set_read_timeout(timeout_seconds, 0);
-		https_client->set_write_timeout(timeout_seconds, 0);
-	}
-}
-
-PinnedHttpsQuackClient::~PinnedHttpsQuackClient() {
-}
-
-void PinnedHttpsQuackClient::PrepareTeardownRequest() {
-	// see HttpsQuackClient::EnsureHttpParams: the final DisconnectMessage must not hang on a dead peer
-	https_client->set_connection_timeout(2, 0);
-	https_client->set_read_timeout(2, 0);
-	https_client->set_write_timeout(2, 0);
-}
-
-string PinnedHttpsQuackClient::PostRawLocked(const_data_ptr_t data, idx_t size) {
-	auto result = https_client->Post("/quack", const_char_ptr_cast(data), size, "application/vnd.duckdb");
-	if (!result) {
-		auto error = result.error();
-		if (error == duckdb_httplib_openssl::Error::SSLServerVerification) {
-			throw IOException("Failed to send message: the certificate presented by %s does not match the pinned "
-			                  "ssl_fingerprint",
-			                  endpoint.HttpUrl());
-		}
-		throw IOException("Failed to send message: %s error for HTTP POST to '%s/quack'",
-		                  duckdb_httplib_openssl::to_string(error), endpoint.HttpUrl());
-	}
-	if (result->status != 200) {
-		throw IOException("Failed to send message: HTTP %d for HTTP POST to '%s/quack'", result->status,
-		                  endpoint.HttpUrl());
-	}
-	return std::move(result->body);
-}
-
-string PinnedHttpsQuackClient::PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) {
-	lock_guard<mutex> guard(request_mutex);
-	return PostRawLocked(data, size);
-}
-
-unique_ptr<QuackMessage> PinnedHttpsQuackClient::RequestInternal(optional_ptr<ClientContext> context,
-                                                                 unique_ptr<QuackMessage> request_message) {
+unique_ptr<QuackMessage> QuackClient::RequestInternal(optional_ptr<ClientContext> context,
+                                                      unique_ptr<QuackMessage> request_message) {
 	D_ASSERT(request_message);
 
 	lock_guard<mutex> guard(request_mutex);
 
 	auto start_time = QuackNowMillis();
 	EncodeRequest(context, *request_message, write_stream);
-	auto response_body = PostRawLocked(write_stream.GetData(), write_stream.GetPosition());
+	auto response_body = PostRawLocked(context, write_stream.GetData(), write_stream.GetPosition());
 	auto response_message = DecodeResponse(response_body);
 	auto duration_ms = QuackNowMillis() - start_time;
 
@@ -277,14 +125,14 @@ unique_ptr<QuackMessage> PinnedHttpsQuackClient::RequestInternal(optional_ptr<Cl
 unique_ptr<QuackClient> QuackClient::GetClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint) {
 	if (!endpoint.SslFingerprint().empty()) {
 		// pinned: our own TLS client, nothing from httpfs is involved
-		return make_uniq<PinnedHttpsQuackClient>(db, endpoint);
+		return make_uniq<QuackClient>(db, endpoint, make_uniq<QuackPinnedTransport>(db, endpoint));
 	}
 	ExtensionHelper::AutoLoadExtension(db, "httpfs");
 	if (!db.ExtensionIsLoaded("httpfs")) {
 		throw MissingExtensionException("The quack extension requires the httpfs extension to be loaded!");
 	}
 
-	return make_uniq<HttpsQuackClient>(db, endpoint);
+	return make_uniq<QuackClient>(db, endpoint, make_uniq<QuackHttpUtilTransport>(db, endpoint));
 }
 
 unique_ptr<QuackClient> QuackClient::GetClient(ClientContext &context, const QuackClientEndpoint &endpoint) {
