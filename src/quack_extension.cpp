@@ -9,14 +9,13 @@
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension_helper.hpp"
-#include "duckdb/main/secret/secret.hpp"
-#include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "storage/quack_optimizer.hpp"
 
+#include "common/quack_common_functions.hpp"
+#include "server/quack_server_functions.hpp"
 #include "storage/quack_catalog.hpp"
-#include "quack_active_connections.hpp"
 #include "quack_clear_cache.hpp"
 #include "quack_client.hpp"
 #include "quack_extension.hpp"
@@ -26,9 +25,7 @@
 #include "quack_scan_from_client.hpp"
 #include "quack_secret.hpp"
 #include "quack_cancel.hpp"
-#include "quack_startstop.hpp"
 #include "quack_storage.hpp"
-#include "quack_uri.hpp"
 
 namespace duckdb {
 
@@ -37,68 +34,6 @@ static void ValidateHeartbeatTimeoutSetting(ClientContext &, SetScope, Value &pa
 		throw InvalidInputException("heartbeat_timeout cannot be null");
 	}
 	QuackClient::ValidateHeartbeatTimeout(parameter.GetValue<idx_t>());
-}
-
-static unique_ptr<BaseSecret> CreateQuackSecretFromConfig(ClientContext &, CreateSecretInput &input) {
-	auto scope = input.scope;
-	if (scope.empty()) {
-		scope.emplace_back("quack:");
-	}
-	auto secret = make_uniq<KeyValueSecret>(scope, input.type, input.provider, input.name);
-	for (const auto &named_param : input.options) {
-		auto lower_name = StringUtil::Lower(named_param.first);
-		if (lower_name == "token") {
-			secret->secret_map["token"] = named_param.second.ToString();
-		} else if (lower_name == "extra_http_headers") {
-			// Stored as a MAP(VARCHAR, VARCHAR) Value; injected into every quack HTTP request.
-			secret->secret_map["extra_http_headers"] = named_param.second;
-		} else if (lower_name == "ssl_fingerprint") {
-			// validated here so a typo fails at CREATE SECRET rather than at the first connection
-			secret->secret_map["ssl_fingerprint"] = QuackUri::NormalizeFingerprint(named_param.second.ToString());
-		} else {
-			throw InvalidInputException("Unknown named parameter for quack secret: %s", lower_name);
-		}
-	}
-	secret->redact_keys = {"token"};
-	return std::move(secret);
-}
-
-static void RegisterQuackSecretType(ExtensionLoader &loader) {
-	SecretType secret_type;
-	secret_type.name = Identifier(QuackSecret::TYPE);
-	secret_type.deserializer = KeyValueSecret::Deserialize<KeyValueSecret>;
-	secret_type.default_provider = "config";
-	secret_type.extension = "quack";
-	loader.RegisterSecretType(secret_type);
-
-	CreateSecretFunction config_fun = {QuackSecret::TYPE, "config", CreateQuackSecretFromConfig};
-	config_fun.named_parameters["token"] = LogicalType::VARCHAR;
-	config_fun.named_parameters["extra_http_headers"] = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR);
-	config_fun.named_parameters["ssl_fingerprint"] = LogicalType::VARCHAR;
-	loader.RegisterFunction(config_fun);
-}
-
-static bool TimingSafeEqual(const string &a, const string &b) {
-	if (a.size() != b.size()) {
-		return false;
-	}
-	volatile unsigned char result = 0;
-	for (size_t i = 0; i < a.size(); i++) {
-		result |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
-	}
-	return result == 0;
-}
-
-// pass connection id
-static void QuackAuthToken(const DataChunk &args, ExpressionState &state, Vector &result) {
-	auto client_token = args.GetValue(1, 0).GetValue<string>();
-	auto server_token = args.GetValue(2, 0).GetValue<string>();
-
-	result.SetValue(0, Value::BOOLEAN(TimingSafeEqual(client_token, server_token)));
-}
-
-static void QuackDummyAuthorization(const DataChunk &args, ExpressionState &, Vector &result) {
-	result.SetValue(0, args.GetValue(1, 0)); // choose life
 }
 
 static void QuackConnectionIdFunc(const DataChunk &args, ExpressionState &state, Vector &result) {
@@ -257,21 +192,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	quack_optimizer.optimize_function = QuackOptimizer::Optimize;
 	OptimizerExtension::Register(config, std::move(quack_optimizer));
 
-	RegisterQuackSecretType(loader);
-
-	// the default authentication function
-	ScalarFunction quack_check_token("quack_check_token",
-	                                 {/* connection id */ LogicalType::VARCHAR, /* auth string */ LogicalType::VARCHAR,
-	                                  /* token */ LogicalType::VARCHAR},
-	                                 LogicalType::BOOLEAN, QuackAuthToken);
-	quack_check_token.SetVolatile();
-	loader.RegisterFunction(quack_check_token);
-
-	ScalarFunction rpc_authorization(
-	    "quack_nop_authorization", {/* connection id */ LogicalType::VARCHAR, /* query string */ LogicalType::VARCHAR},
-	    LogicalType::VARCHAR, QuackDummyAuthorization);
-	rpc_authorization.SetVolatile();
-	loader.RegisterFunction(rpc_authorization);
+	QuackSecret::Register(loader);
 
 	ScalarFunction quack_connection_id("quack_connection_id", {LogicalType::VARCHAR}, LogicalType::VARCHAR,
 	                                   QuackConnectionIdFunc);
@@ -281,16 +202,12 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(QuackScanFunction::GetFunction());
 	loader.RegisterFunction(QuackScanByNameFunction::GetFunction());
 	loader.RegisterFunction(QuackScanFromClientFunction::GetFunction());
-	loader.RegisterFunction(QuackServeFunction::GetFunction());
 	loader.RegisterFunction(QuackCancelFunction::GetFunction());
-	loader.RegisterFunction(QuackStopFunction::GetFunction());
-	loader.RegisterFunction(QuackServerListFunction::GetFunction());
-	loader.RegisterFunction(QuackGenerateKeysFunction::GetFunction());
 	loader.RegisterFunction(QuackClearCacheFunction::GetFunction());
 	loader.RegisterFunction(GetQuackIdentifyFunction());
-	loader.RegisterFunction(QuackActiveConnectionsFunction::GetFunction());
 
-	loader.RegisterFunction(QuackParseUriFunction::GetFunction());
+	QuackCommonFunctions::Register(loader);
+	QuackServerFunctions::Register(loader);
 
 	// (ab)use storage extension info to store our state
 	auto ext = duckdb::make_shared_ptr<QuackStorageExtension>();

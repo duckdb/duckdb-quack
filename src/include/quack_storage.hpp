@@ -17,9 +17,8 @@ class QuackStorageExtensionInfo : public StorageExtensionInfo {
 public:
 	static QuackStorageExtensionInfo &GetState(const DatabaseInstance &instance);
 
-	QuackServer &CreateServer(ClientContext &context, const QuackUri &listen_uri, const string &token,
-	                          const string &ssl_cert_file = string(), const string &ssl_key_file = string());
-	bool StopServer(ClientContext &context, const QuackUri &listen_uri);
+	QuackServer &CreateServer(ClientContext &context, const QuackListenOptions &options);
+	bool StopServer(const QuackAddress &listen_address);
 
 	struct ServerSnapshot {
 		string listen_uri;
@@ -27,7 +26,7 @@ public:
 		string host;
 		uint16_t port;
 		idx_t active_connections;
-		vector<std::pair<string, string>> info;
+		InsertionOrderPreservingMap<string> info;
 	};
 
 	vector<QuackConnectionSnapshot> GetActiveConnectionSnaps();

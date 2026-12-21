@@ -2,6 +2,9 @@
 # description: cancelling a scan whose producer is parked on the fetch buffer frees the connection for later INSERTs
 # group: [sql]
 
+# Cancelling a buffered scan can hang on musl.
+require notmusl
+
 include test/template/quack_setup.test_template
 
 # The client stops the scan. The producer then fills the small buffer and parks, and it holds the

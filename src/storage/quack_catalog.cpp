@@ -29,12 +29,12 @@
 
 namespace duckdb {
 
-QuackCatalog::QuackCatalog(AttachedDatabase &db_p, const QuackUri &server_uri, ClientContext &context,
+QuackCatalog::QuackCatalog(AttachedDatabase &db_p, const QuackClientEndpoint &endpoint, ClientContext &context,
                            const string &token, string client_id, idx_t heartbeat_timeout_seconds)
     : Catalog(db_p) {
 	// connect to the server
 	client_connection =
-	    QuackClient::ConnectToServer(context, server_uri, token, std::move(client_id), heartbeat_timeout_seconds);
+	    QuackClient::ConnectToServer(context, endpoint, token, std::move(client_id), heartbeat_timeout_seconds);
 
 	// load the entire catalog up-front
 	auto load_info = LoadCatalog(context);
@@ -99,10 +99,6 @@ optional_ptr<SchemaCatalogEntry> QuackCatalog::LookupSchema(CatalogTransaction t
 		return nullptr;
 	}
 	return entry->Cast<SchemaCatalogEntry>();
-}
-
-const QuackUri &QuackCatalog::GetServerUri() {
-	return client_connection->ServerURI();
 }
 
 unique_ptr<ColumnDataCollection> QuackCatalog::ExecuteCommandInternal(ClientContext &context, const string &query) {
@@ -250,7 +246,7 @@ optional_ptr<CatalogEntry> QuackCatalog::CreateSchema(CatalogTransaction transac
 	auto remote_info = unique_ptr_cast<CreateInfo, CreateSchemaInfo>(info.Copy());
 	remote_info->StripCatalogQualification();
 	auto &quack_transaction = QuackTransaction::Get(transaction);
-	quack_transaction.Query(remote_info->ToString());
+	quack_transaction.Query(transaction.GetContext(), remote_info->ToString());
 	Invalidate();
 
 	auto existing = target_set.get().GetEntry(info.SchemaName().GetIdentifierName());
@@ -333,7 +329,7 @@ bool QuackCatalog::InMemory() {
 	return false;
 }
 string QuackCatalog::GetDBPath() {
-	return client_connection->ServerURI().Uri();
+	return client_connection->Endpoint().Address().ToString();
 }
 
 void QuackCatalog::DropSchema(ClientContext &context, DropInfo &info) {
@@ -348,7 +344,7 @@ void QuackCatalog::DropSchema(ClientContext &context, DropInfo &info) {
 	auto drop_info = info.Copy();
 	drop_info->SetQualifiedName(remote_name);
 	auto &transaction = QuackTransaction::Get(context, *this);
-	transaction.Query(drop_info->ToString());
+	transaction.Query(context, drop_info->ToString());
 	Invalidate();
 }
 

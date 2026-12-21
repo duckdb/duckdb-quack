@@ -6,8 +6,7 @@
 
 namespace duckdb {
 
-QuackTransaction::QuackTransaction(QuackCatalog &quack_catalog_p, TransactionManager &manager_p,
-                                   ClientContext &context_p)
+QuackTransaction::QuackTransaction(QuackCatalog &quack_catalog_p, TransactionManager &manager_p, Context &context_p)
     : Transaction(manager_p, context_p), quack_catalog(quack_catalog_p),
       transaction_state(QuackTransactionState::TRANSACTION_NOT_YET_STARTED),
       start_version(quack_catalog_p.InvalidatedVersion()) {
@@ -20,24 +19,24 @@ void QuackTransaction::Start() {
 	transaction_state = QuackTransactionState::TRANSACTION_NOT_YET_STARTED;
 }
 
-void QuackTransaction::ForceStart() {
+void QuackTransaction::ForceStart(ClientContext &context) {
 	if (transaction_state == QuackTransactionState::TRANSACTION_NOT_YET_STARTED) {
 		transaction_state = QuackTransactionState::TRANSACTION_STARTED;
-		Query("BEGIN TRANSACTION");
+		Query(context, "BEGIN TRANSACTION");
 	}
 }
 
-void QuackTransaction::Commit() {
+void QuackTransaction::Commit(ClientContext &context) {
 	if (transaction_state == QuackTransactionState::TRANSACTION_STARTED) {
 		transaction_state = QuackTransactionState::TRANSACTION_FINISHED;
-		Query("COMMIT");
+		Query(context, "COMMIT");
 	}
 }
 
-void QuackTransaction::Rollback() {
+void QuackTransaction::Rollback(ClientContext &context) {
 	if (transaction_state == QuackTransactionState::TRANSACTION_STARTED) {
 		transaction_state = QuackTransactionState::TRANSACTION_FINISHED;
-		Query("ROLLBACK");
+		Query(context, "ROLLBACK");
 	}
 }
 
@@ -65,14 +64,9 @@ QuackTransaction &QuackTransaction::Get(CatalogTransaction transaction) {
 	return transaction.transaction->Cast<QuackTransaction>();
 }
 
-unique_ptr<ColumnDataCollection> QuackTransaction::Query(const string &query) {
-	ForceStart();
-	auto context_ref = context.lock();
-	if (!context_ref) {
-		// context has been destroyed - silently ignore the query
-		return nullptr;
-	}
-	return quack_catalog.ExecuteCommandInternal(*context_ref, query);
+unique_ptr<ColumnDataCollection> QuackTransaction::Query(ClientContext &context, const string &query) {
+	ForceStart(context);
+	return quack_catalog.ExecuteCommandInternal(context, query);
 }
 
 } // namespace duckdb

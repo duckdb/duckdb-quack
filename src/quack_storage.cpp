@@ -1,6 +1,7 @@
 #include <thread>
 
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/identifier.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -8,7 +9,6 @@
 
 #include "quack_storage.hpp"
 #include "quack_client.hpp"
-#include "quack_secret.hpp"
 #include "quack_server.hpp"
 #include "storage/quack_catalog.hpp"
 #include "storage/quack_transaction_manager.hpp"
@@ -24,13 +24,11 @@ QuackStorageExtensionInfo &QuackStorageExtensionInfo::GetState(const DatabaseIns
 	return *static_cast<QuackStorageExtensionInfo *>(ext->storage_info.get());
 }
 
-QuackServer &QuackStorageExtensionInfo::CreateServer(ClientContext &context, const QuackUri &listen_uri,
-                                                     const string &token, const string &ssl_cert_file,
-                                                     const string &ssl_key_file) {
-	auto server = make_uniq<HttpQuackServer>(context, listen_uri, token, ssl_cert_file, ssl_key_file);
+QuackServer &QuackStorageExtensionInfo::CreateServer(ClientContext &context, const QuackListenOptions &options) {
+	auto server = make_uniq<HttpQuackServer>(context, options);
 
-	auto &actual_uri = server->ListenUri();
-	auto key = actual_uri.CanonicalUri();
+	// keyed by the address the server ended up on, which differs from the requested one for port 0
+	auto key = server->ListenAddress().ToString();
 	std::lock_guard<std::mutex> lock(servers_mutex);
 	auto it = servers.find(key);
 	if (it != servers.end()) {
@@ -45,17 +43,18 @@ vector<QuackStorageExtensionInfo::ServerSnapshot> QuackStorageExtensionInfo::Lis
 	std::lock_guard<std::mutex> lock(servers_mutex);
 	result.reserve(servers.size());
 	for (auto &kv : servers) {
-		auto &uri = kv.second->ListenUri();
+		auto &server = *kv.second;
+		auto &address = server.ListenAddress();
 		ServerSnapshot snap;
-		snap.listen_uri = uri.Uri();
-		snap.listen_url = uri.Http();
-		snap.host = uri.Host();
-		snap.port = uri.Port();
-		snap.active_connections = kv.second->ActiveConnectionCount();
-		snap.info.emplace_back("ipv6", uri.IPv6() ? "true" : "false");
-		snap.info.emplace_back("ssl", uri.Ssl() ? "true" : "false");
-		if (uri.Ssl()) {
-			snap.info.emplace_back("ssl_fingerprint", kv.second->SslFingerprint());
+		snap.listen_uri = address.ToString();
+		snap.listen_url = address.HttpUrl(server.TlsEnabled());
+		snap.host = address.Host();
+		snap.port = address.Port();
+		snap.active_connections = server.ActiveConnectionCount();
+		snap.info.insert("ipv6", address.IPv6() ? "true" : "false");
+		snap.info.insert("ssl", server.TlsEnabled() ? "true" : "false");
+		if (server.TlsEnabled()) {
+			snap.info.insert("ssl_fingerprint", server.CertificateFingerprint());
 		}
 		result.push_back(std::move(snap));
 	}
@@ -76,11 +75,11 @@ vector<QuackConnectionSnapshot> QuackStorageExtensionInfo::GetActiveConnectionSn
 	return result;
 }
 
-bool QuackStorageExtensionInfo::StopServer(ClientContext &context, const QuackUri &listen_uri) {
+bool QuackStorageExtensionInfo::StopServer(const QuackAddress &listen_address) {
 	unique_ptr<QuackServer> to_destroy;
 	{
 		std::lock_guard<std::mutex> lock(servers_mutex);
-		const auto it = servers.find(listen_uri.CanonicalUri());
+		const auto it = servers.find(listen_address.ToString());
 		if (it == servers.end()) {
 			return false;
 		}
@@ -95,7 +94,7 @@ bool QuackStorageExtensionInfo::StopServer(ClientContext &context, const QuackUr
 }
 
 //! A path is bare when it carries no host: `ATTACH 'quack:'` (or an empty path, once the "quack:" prefix
-//! has been stripped by the ATTACH binder). The endpoint then comes from the secret.
+//! has been stripped by the ATTACH binder). The address then comes from the secret.
 static bool IsBareQuackPath(const string &uri) {
 	auto trimmed = uri;
 	StringUtil::Trim(trimmed);
@@ -114,76 +113,32 @@ static unique_ptr<Catalog> QuackAttach(optional_ptr<StorageExtensionInfo> storag
 	// the options the core did not consume are ours; the parser lower-cases their names
 	static const unordered_set<string> KNOWN_OPTIONS {"token",           "secret",    "disable_ssl",
 	                                                  "ssl_fingerprint", "client_id", "heartbeat_timeout"};
+	QuackClientParameters parameters;
 	for (auto &entry : attach_options.options) {
 		if (KNOWN_OPTIONS.find(entry.first) == KNOWN_OPTIONS.end()) {
 			throw BinderException("Unrecognized option for attach \"%s\"", entry.first);
 		}
+		parameters.ParseOption(Identifier(entry.first), entry.second);
 	}
+
 	// info.path may or may not already carry the "quack:" prefix.
 	auto uri = StringUtil::StartsWith(info.path, "quack:") ? info.path : "quack:" + info.path;
-
-	auto token_entry = attach_options.options.find("token");
-	auto secret_entry = attach_options.options.find("secret");
-	auto has_token = token_entry != attach_options.options.end();
-	auto has_secret_name = secret_entry != attach_options.options.end();
-	if (has_token && has_secret_name) {
-		throw InvalidInputException("Cannot specify both token and secret - the secret supplies the token");
+	// without a host the secret decides where to connect
+	optional<QuackAddress> address;
+	if (!IsBareQuackPath(uri)) {
+		address = QuackAddress(uri);
 	}
 
-	// A named secret always decides the token; a bare `quack:` additionally needs a secret to tell us
-	// where to connect to. Otherwise the token is resolved further down, when the connection is made.
-	auto bare_path = IsBareQuackPath(uri);
-	unique_ptr<SecretEntry> secret;
-	if (!has_token && (has_secret_name || bare_path)) {
-		secret = QuackSecret::Find(
-		    context, has_secret_name ? &secret_entry->second : nullptr, bare_path ? "quack:" : uri,
-		    bare_path ? QuackSecret::DefaultLookup::ALLOW_SINGLE_SECRET : QuackSecret::DefaultLookup::SCOPE_MATCH_ONLY);
-	}
-	if (bare_path) {
-		// no host given: take the endpoint from the secret scope, falling back to the default host
-		string secret_endpoint;
-		uri = secret && QuackSecret::TryGetEndpoint(*secret, secret_endpoint) ? secret_endpoint : "quack:localhost";
-	}
-	auto initial_uri = QuackUri(uri);
-
-	// no ssl on local by default
-	auto enable_ssl = !initial_uri.IsLocal();
-	auto disable_ssl_entry = attach_options.options.find("disable_ssl");
-	if (disable_ssl_entry != attach_options.options.end()) {
-		enable_ssl = !disable_ssl_entry->second.GetValue<bool>();
-	}
-	// a pinned server certificate: explicit option first, then the secret we already resolved
-	string ssl_fingerprint;
-	auto fingerprint_entry = attach_options.options.find("ssl_fingerprint");
-	if (fingerprint_entry != attach_options.options.end()) {
-		ssl_fingerprint = fingerprint_entry->second.ToString();
-	} else if (secret) {
-		QuackSecret::TryGetSslFingerprint(*secret, ssl_fingerprint);
-	}
-	if (!ssl_fingerprint.empty()) {
-		if (!enable_ssl && disable_ssl_entry != attach_options.options.end()) {
-			throw InvalidInputException("ssl_fingerprint pins the server's TLS certificate and cannot be combined "
-			                            "with disable_ssl");
-		}
-		enable_ssl = true;
-	}
 	string token;
-	if (has_token) {
-		token = token_entry->second.GetValue<string>();
-	} else if (secret) {
-		token = QuackSecret::GetToken(*secret);
-	}
+	auto endpoint = QuackClientEndpoint::Resolve(context, address, parameters, token);
+
 	auto client_id_entry = attach_options.options.find("client_id");
 	auto client_id = QuackClient::ResolveClientId(
 	    context, client_id_entry != attach_options.options.end() ? &client_id_entry->second : nullptr);
 	auto heartbeat_timeout_entry = attach_options.options.find("heartbeat_timeout");
 	auto heartbeat_timeout = QuackClient::ResolveHeartbeatTimeout(
 	    context, heartbeat_timeout_entry != attach_options.options.end() ? &heartbeat_timeout_entry->second : nullptr);
-	QuackUri server_uri(uri, enable_ssl);
-	if (!ssl_fingerprint.empty()) {
-		server_uri.SetSslFingerprint(ssl_fingerprint);
-	}
-	return make_uniq<QuackCatalog>(db, server_uri, context, token, std::move(client_id), heartbeat_timeout);
+	return make_uniq<QuackCatalog>(db, endpoint, context, token, std::move(client_id), heartbeat_timeout);
 }
 
 static unique_ptr<TransactionManager> QuackCreateTransactionManager(optional_ptr<StorageExtensionInfo> storage_info,
