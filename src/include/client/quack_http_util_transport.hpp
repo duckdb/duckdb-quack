@@ -20,8 +20,6 @@ class DatabaseInstance;
 //! pins a certificate.
 class QuackHttpUtilTransport : public QuackTransport {
 public:
-	static constexpr uint64_t HTTP_TIMEOUT_SECONDS = 86400;
-
 	QuackHttpUtilTransport(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p);
 	~QuackHttpUtilTransport() override;
 
@@ -29,7 +27,7 @@ public:
 
 private:
 	//! Lazily initialise http_params (context-aware), then set what holds for this request: its logger and
-	//! its timeout.
+	//! its timeout. Quack owns both the timeout and the retries, so the HTTP settings for them do not apply.
 	void EnsureHttpParams(const QuackTransportRequest &request);
 
 private:

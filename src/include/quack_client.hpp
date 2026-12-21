@@ -22,6 +22,13 @@ optional_idx QuackActiveClientQueryId(ClientContext &context);
 //! business (see QuackTransport); everything else about a request happens here, once.
 class QuackClient {
 public:
+	//! How long a request waits for the server. That long, because a server that is still computing sends
+	//! nothing: noticing a server that is gone is the heartbeat's job, not the transport's.
+	static constexpr idx_t REQUEST_TIMEOUT_SECONDS = 86400;
+	//! How long the final, best-effort DisconnectMessage waits, see PrepareTeardownRequest.
+	static constexpr idx_t TEARDOWN_TIMEOUT_SECONDS = 2;
+
+public:
 	QuackClient(DatabaseInstance &db_p, const QuackClientEndpoint &endpoint_p, unique_ptr<QuackTransport> transport_p);
 	~QuackClient();
 
@@ -55,9 +62,9 @@ public:
 	string PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size);
 
 	//! Best-effort teardown hint: bound the transport for subsequent (final DisconnectMessage) requests so a
-	//! gone/half-open peer cannot block the destructor for the full, possibly hour-long, request timeout.
-	//! The transport caps the timeout and skips retries. Not thread-safe — call on a client that is being
-	//! torn down and will issue at most one more request.
+	//! gone/half-open peer cannot block the destructor for the full request timeout: from here on a request
+	//! waits TEARDOWN_TIMEOUT_SECONDS instead of REQUEST_TIMEOUT_SECONDS. Not thread-safe — call on a client
+	//! that is being torn down and will issue at most one more request.
 	void PrepareTeardownRequest();
 
 	//! Encode a request (inject client_query_id when a query is active, then serialize) into `out`.
@@ -113,7 +120,7 @@ private:
 	//! See SetOwnerConnection
 	optional_ptr<const QuackClientConnection> owner_connection;
 	//! Set by PrepareTeardownRequest(): the requests from here on are the final best-effort DisconnectMessage,
-	//! which the transport must not let hang on a dead peer.
+	//! which must not hang on a dead peer.
 	bool teardown_request = false;
 	//! Carries the bytes; used with request_mutex held.
 	unique_ptr<QuackTransport> transport;

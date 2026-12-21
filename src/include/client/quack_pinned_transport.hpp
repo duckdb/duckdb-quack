@@ -10,6 +10,7 @@
 
 #include "client/quack_client_endpoint.hpp"
 #include "client/quack_transport.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 
 namespace duckdb_httplib_openssl {
@@ -26,15 +27,25 @@ class DatabaseInstance;
 //! httplib+OpenSSL directly: the httpfs transport has no pinning hook.
 class QuackPinnedTransport : public QuackTransport {
 public:
+	//! How long closing the connection waits for the server to acknowledge it.
+	static constexpr idx_t CLOSE_TIMEOUT_SECONDS = 2;
+
+public:
 	QuackPinnedTransport(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p);
 	~QuackPinnedTransport() override;
 
 	string Post(const QuackTransportRequest &request) override;
 
 private:
+	//! Make the client wait this long from here on: for a new connection, and on the one it has open.
+	void SetTimeout(idx_t seconds);
+
+private:
 	DatabaseInstance &db;
 	QuackClientEndpoint endpoint;
 	unique_ptr<duckdb_httplib_openssl::Client> https_client;
+	//! What the client was last set to wait, see SetTimeout.
+	optional_idx timeout_seconds;
 };
 
 } // namespace duckdb

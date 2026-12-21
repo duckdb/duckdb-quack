@@ -88,9 +88,12 @@ void QuackClient::PrepareTeardownRequest() {
 }
 
 string QuackClient::PostRawLocked(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) {
-	// Every request passes here, whatever the transport: this is where a check or a setting belongs that has
-	// to hold for both (today they differ in content type, timeouts and the enable_external_access check).
-	QuackTransportRequest request {data, size, context, request_logger, teardown_request};
+	// Every request passes here, whatever the transport: what has to hold for all of them is decided here.
+	idx_t timeout_seconds = REQUEST_TIMEOUT_SECONDS;
+	if (teardown_request) {
+		timeout_seconds = TEARDOWN_TIMEOUT_SECONDS;
+	}
+	QuackTransportRequest request {data, size, context, request_logger, timeout_seconds};
 	return transport->Post(request);
 }
 

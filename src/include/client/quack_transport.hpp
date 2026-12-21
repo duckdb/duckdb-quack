@@ -29,10 +29,9 @@ struct QuackTransportRequest {
 	//! Where the transport logs this request, see QuackClient::SetRequestLogger. Null when no query has the
 	//! client checked out.
 	shared_ptr<Logger> logger;
-	//! The request is the final, best-effort DisconnectMessage, see QuackClient::PrepareTeardownRequest. The
-	//! transport has to bound it, so that a gone or half-open peer cannot block the caller for the full request
-	//! timeout.
-	bool teardown;
+	//! How long the transport waits, in seconds: for the connection, and after that for the peer whenever it
+	//! sends or receives. It bounds a silence, not the request as a whole.
+	idx_t timeout_seconds;
 };
 
 //! How the bytes of a request reach the server. A transport knows HTTP and nothing about Quack messages:

@@ -30,7 +30,6 @@ void QuackHttpUtilTransport::EnsureHttpParams(const QuackTransportRequest &reque
 			http_params = http_util.InitializeParameters(db, request_url);
 		}
 	}
-	http_params->timeout = HTTP_TIMEOUT_SECONDS;
 	http_params->retries = 0;
 	// http_params is cached across checkouts; re-scope its logger each request so a context-less
 	// teardown on a pooled client never logs under a prior query's scope.
@@ -41,14 +40,14 @@ void QuackHttpUtilTransport::EnsureHttpParams(const QuackTransportRequest &reque
 	} else if (!context) {
 		http_params->logger.reset();
 	}
-	if (request.teardown) {
-		// The final DisconnectMessage is best-effort. The transport derives its timeout from
-		// http_params->timeout, which a caller may have set very high (e.g. an hour) for long-running
-		// task dispatch. Against a gone or half-open peer at teardown that would block the destructor for
-		// the whole timeout, so cap it hard and drop retries — a couple of seconds, then give up.
-		http_params->timeout = 2;
+	if (http_params->timeout != request.timeout_seconds || http_params->timeout_usec != 0) {
+		http_params->timeout = request.timeout_seconds;
 		http_params->timeout_usec = 0;
-		http_params->retries = 0;
+		if (http_client) {
+			// A client takes its settings from the parameters when it is made. The one we keep was made with
+			// the previous timeout, so hand it the parameters again.
+			http_client->Initialize(*http_params);
+		}
 	}
 }
 

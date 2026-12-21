@@ -3,7 +3,6 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
-#include "duckdb/common/types/value.hpp"
 #include "duckdb/main/database.hpp"
 
 #include <openssl/ssl.h>
@@ -42,18 +41,30 @@ QuackPinnedTransport::QuackPinnedTransport(DatabaseInstance &db_p, const QuackCl
 	https_client->set_default_headers(std::move(extra_headers));
 	https_client->set_keep_alive(true);
 	https_client->set_tcp_nodelay(true);
-	// Same knob the httpfs transport honors, so a caller that raised http_timeout for long requests
-	// gets the same bound here (seconds).
-	Value timeout_val;
-	if (db.TryGetCurrentSetting("http_timeout", timeout_val) && !timeout_val.IsNull()) {
-		auto timeout_seconds = NumericCast<time_t>(timeout_val.GetValue<uint64_t>());
-		https_client->set_connection_timeout(timeout_seconds, 0);
-		https_client->set_read_timeout(timeout_seconds, 0);
-		https_client->set_write_timeout(timeout_seconds, 0);
-	}
 }
 
 QuackPinnedTransport::~QuackPinnedTransport() {
+	// Destroying the client closes its connection, and the TLS shutdown waits for the server to answer. A
+	// server that is gone never does.
+	SetTimeout(CLOSE_TIMEOUT_SECONDS);
+}
+
+void QuackPinnedTransport::SetTimeout(idx_t seconds) {
+	if (timeout_seconds.IsValid() && timeout_seconds.GetIndex() == seconds) {
+		return;
+	}
+	auto timeout = NumericCast<time_t>(seconds);
+	https_client->set_connection_timeout(timeout, 0);
+	https_client->set_read_timeout(timeout, 0);
+	https_client->set_write_timeout(timeout, 0);
+	// The client gives a connection these timeouts once, when it opens it, and what it does without a request
+	// in hand (the TLS shutdown) waits on those alone. So the open connection has to be told as well.
+	auto socket = https_client->socket();
+	if (socket != INVALID_SOCKET) {
+		duckdb_httplib_openssl::detail::set_socket_opt_time(socket, SOL_SOCKET, SO_RCVTIMEO, timeout, 0);
+		duckdb_httplib_openssl::detail::set_socket_opt_time(socket, SOL_SOCKET, SO_SNDTIMEO, timeout, 0);
+	}
+	timeout_seconds = seconds;
 }
 
 string QuackPinnedTransport::Post(const QuackTransportRequest &request) {
@@ -65,12 +76,7 @@ string QuackPinnedTransport::Post(const QuackTransportRequest &request) {
 		                          request_url);
 		throw IOException("Failed to send message: %s", ErrorData(error).Message());
 	}
-	if (request.teardown) {
-		// see QuackHttpUtilTransport::EnsureHttpParams: the final DisconnectMessage must not hang on a dead peer
-		https_client->set_connection_timeout(2, 0);
-		https_client->set_read_timeout(2, 0);
-		https_client->set_write_timeout(2, 0);
-	}
+	SetTimeout(request.timeout_seconds);
 	auto result = https_client->Post(endpoint.Path(), const_char_ptr_cast(request.data), request.size, CONTENT_TYPE);
 	if (!result) {
 		auto error = result.error();

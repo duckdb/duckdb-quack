@@ -28,4 +28,24 @@ SELECT count(*) FROM exec_log;
 ----
 1
 
+# The same holds when the server certificate is pinned, also for the database-wide setting.
+statement ok quack_db:quack_server_con
+set variable pinned_uri = (select concat('''', listen_uri, '''') from quack_serve('quack:localhost:0', disable_ssl => false, token => 'asdf', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem'));
+
+set variable pinned <variable:quack_server_con:pinned_uri>
+
+statement ok
+SET GLOBAL http_timeout=1;
+
+statement ok
+FROM quack_query({pinned}, 'INSERT INTO exec_log SELECT now(), sleep_ms(2000)', token='asdf', ssl_fingerprint='2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA')
+
+query I quack_db:quack_server_con
+SELECT count(*) FROM exec_log;
+----
+2
+
+statement ok quack_db:quack_server_con
+call quack_stop({pinned});
+
 include test/template/quack_teardown.test_template
