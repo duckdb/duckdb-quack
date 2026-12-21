@@ -32,6 +32,7 @@ public:
 	string Post(const QuackTransportRequest &request) override;
 
 private:
+	DatabaseInstance &db;
 	QuackClientEndpoint endpoint;
 	unique_ptr<duckdb_httplib_openssl::Client> https_client;
 };

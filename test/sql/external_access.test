@@ -1,0 +1,136 @@
+# name: test/sql/external_access.test
+# description: the file access settings decide whether the client may reach a server, with and without a pinned certificate
+# group: [sql]
+
+require quack
+
+require httpfs
+
+# an error is a failure here, not a reason to skip the test
+set ignore_error_messages
+
+statement ok
+SET quack_default_client_id='';
+
+# Four servers: two over HTTP and two over HTTPS with the checked-in certificate (see serve_ssl.test). Of each
+# kind one is going to be allowed by its URL.
+statement ok quack_db:quack_server_con
+set variable allowed_plain = (select {'uri': listen_uri, 'url': listen_url} from quack_serve('quack:localhost:0', token => 'accesstoken'));
+
+statement ok quack_db:quack_server_con
+set variable other_plain = (select {'uri': listen_uri, 'url': listen_url} from quack_serve('quack:localhost:0', token => 'accesstoken'));
+
+statement ok quack_db:quack_server_con
+set variable allowed_pinned = (select {'uri': listen_uri, 'url': listen_url} from quack_serve('quack:localhost:0', disable_ssl => false, token => 'accesstoken', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem'));
+
+statement ok quack_db:quack_server_con
+set variable other_pinned = (select {'uri': listen_uri, 'url': listen_url} from quack_serve('quack:localhost:0', disable_ssl => false, token => 'accesstoken', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem'));
+
+statement ok quack_db:quack_server_con
+set variable allowed_plain_uri = concat('''', getvariable('allowed_plain').uri, '''');
+
+statement ok quack_db:quack_server_con
+set variable allowed_plain_url = concat('''', getvariable('allowed_plain').url, '/quack''');
+
+statement ok quack_db:quack_server_con
+set variable other_plain_uri = concat('''', getvariable('other_plain').uri, '''');
+
+statement ok quack_db:quack_server_con
+set variable allowed_pinned_uri = concat('''', getvariable('allowed_pinned').uri, '''');
+
+statement ok quack_db:quack_server_con
+set variable allowed_pinned_url = concat('''', getvariable('allowed_pinned').url, '/quack''');
+
+statement ok quack_db:quack_server_con
+set variable other_pinned_uri = concat('''', getvariable('other_pinned').uri, '''');
+
+set variable allowed_plain <variable:quack_server_con:allowed_plain_uri>
+
+set variable allowed_plain_url <variable:quack_server_con:allowed_plain_url>
+
+set variable other_plain <variable:quack_server_con:other_plain_uri>
+
+set variable allowed_pinned <variable:quack_server_con:allowed_pinned_uri>
+
+set variable allowed_pinned_url <variable:quack_server_con:allowed_pinned_url>
+
+set variable other_pinned <variable:quack_server_con:other_pinned_uri>
+
+# --- with external access every server is reachable ---
+
+query I
+from quack_query({allowed_plain}, 'select 42', token => 'accesstoken');
+----
+42
+
+query I
+from quack_query({other_plain}, 'select 42', token => 'accesstoken');
+----
+42
+
+query I
+from quack_query({allowed_pinned}, 'select 42', token => 'accesstoken', ssl_fingerprint => '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+----
+42
+
+query I
+from quack_query({other_pinned}, 'select 42', token => 'accesstoken', ssl_fingerprint => '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+----
+42
+
+statement ok
+attach {other_plain} as plain_db (type quack, token 'accesstoken');
+
+statement ok
+attach {other_pinned} as pinned_db (type quack, token 'accesstoken', ssl_fingerprint '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+
+# --- without it only the servers that are allowed by their URL ---
+
+statement ok
+set allowed_paths = [{allowed_plain_url}, {allowed_pinned_url}];
+
+statement ok
+set enable_external_access = false;
+
+query I
+from quack_query({allowed_plain}, 'select 42', token => 'accesstoken');
+----
+42
+
+query I
+from quack_query({allowed_pinned}, 'select 42', token => 'accesstoken', ssl_fingerprint => '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+----
+42
+
+statement error
+from quack_query({other_plain}, 'select 42', token => 'accesstoken');
+----
+<REGEX>:.*Failed to send message: Permission Error: Cannot access "http://localhost:\d+/quack" - file system operations are disabled by configuration.*
+
+statement error
+from quack_query({other_pinned}, 'select 42', token => 'accesstoken', ssl_fingerprint => '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+----
+<REGEX>:.*Failed to send message: Permission Error: Cannot access "https://localhost:\d+/quack" - file system operations are disabled by configuration.*
+
+# that also holds for a connection that was made before
+statement error
+from plain_db.query('select 42');
+----
+file system operations are disabled by configuration
+
+statement error
+from pinned_db.query('select 42');
+----
+file system operations are disabled by configuration
+
+statement ok quack_db:quack_server_con
+call quack_stop(getvariable('allowed_plain').uri);
+
+statement ok quack_db:quack_server_con
+call quack_stop(getvariable('other_plain').uri);
+
+statement ok quack_db:quack_server_con
+call quack_stop(getvariable('allowed_pinned').uri);
+
+statement ok quack_db:quack_server_con
+call quack_stop(getvariable('other_pinned').uri);
