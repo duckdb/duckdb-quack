@@ -339,7 +339,7 @@ void GenerateKeys(ClientContext &context, TableFunctionInput &input, DataChunk &
 
 	bool generated;
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto cert = QuackServerCertificate::GetOrGenerate(fs, bind_data.directory, generated);
+	auto cert = QuackServerCertificate::GetOrGenerate(fs, context.GetContext(), bind_data.directory, generated);
 
 	output.data[0].Append(Value(cert.cert_file));
 	output.data[1].Append(Value(cert.key_file));

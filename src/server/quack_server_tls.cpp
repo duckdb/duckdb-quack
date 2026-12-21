@@ -124,22 +124,24 @@ string ToPem(X509 &certificate) {
 }
 
 //! Creates a file, which must not exist yet: an existing file is never overwritten.
-void WriteNewFile(FileSystem &fs, const string &filename, const string &contents, FileOpenFlags extra_flags = {}) {
+void WriteNewFile(FileSystem &fs, Context &context, const string &filename, const string &contents,
+                  FileOpenFlags extra_flags = {}) {
 	auto flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
 	             FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE | extra_flags;
-	BufferedFileWriter writer(fs, filename, flags);
+	BufferedFileWriter writer(fs, context, filename, flags);
 	writer.WriteData(const_data_ptr_cast(contents.data()), contents.size());
 	writer.Sync();
 	writer.Close();
 }
 
 //! Writes a new RSA private key and a self-signed certificate for it, as PEM files.
-void GenerateCertificate(FileSystem &fs, const string &cert_filename, const string &private_key_filename) {
+void GenerateCertificate(FileSystem &fs, Context &context, const string &cert_filename,
+                         const string &private_key_filename) {
 	auto key = GenerateKey();
 	auto certificate = CreateSelfSignedCertificate(*key);
 
-	WriteNewFile(fs, private_key_filename, ToPem(*key), FileFlags::FILE_FLAGS_PRIVATE);
-	WriteNewFile(fs, cert_filename, ToPem(*certificate));
+	WriteNewFile(fs, context, private_key_filename, ToPem(*key), FileFlags::FILE_FLAGS_PRIVATE);
+	WriteNewFile(fs, context, cert_filename, ToPem(*certificate));
 }
 
 string ReadFile(FileSystem &fs, const string &filename) {
@@ -188,15 +190,15 @@ bool QuackServerCertificate::Exists(FileSystem &fs, const string &cert_file, con
 	return has_cert && has_key;
 }
 
-QuackServerCertificate QuackServerCertificate::GetOrGenerate(FileSystem &fs, const string &directory_p,
-                                                             bool &generated) {
+QuackServerCertificate QuackServerCertificate::GetOrGenerate(FileSystem &fs, Context &context,
+                                                             const string &directory_p, bool &generated) {
 	auto directory = ResolveCertificateDirectory(fs, directory_p);
 	auto cert_file = fs.JoinPath(directory, CERTIFICATE_FILE);
 	auto key_file = fs.JoinPath(directory, PRIVATE_KEY_FILE);
 
 	generated = !Exists(fs, cert_file, key_file);
 	if (generated) {
-		GenerateCertificate(fs, cert_file, key_file);
+		GenerateCertificate(fs, context, cert_file, key_file);
 	}
 
 	return {cert_file, key_file};
@@ -251,13 +253,13 @@ QuackServerTlsConfig QuackServerTlsConfig::Certificate(FileSystem &fs, string ce
 	return {Mode::CERTIFICATE, {std::move(cert_file), std::move(key_file)}};
 }
 
-QuackServerCertificate QuackServerTlsConfig::ResolveCertificate(FileSystem &fs) const {
+QuackServerCertificate QuackServerTlsConfig::ResolveCertificate(FileSystem &fs, Context &context) const {
 	switch (mode) {
 	case Mode::CERTIFICATE:
 		return cert;
 	case Mode::DEFAULT_CERTIFICATE: {
 		bool generated;
-		return QuackServerCertificate::GetOrGenerate(fs, {}, generated);
+		return QuackServerCertificate::GetOrGenerate(fs, context, {}, generated);
 	}
 	case Mode::DISABLED:
 	default:
