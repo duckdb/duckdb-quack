@@ -246,7 +246,7 @@ optional_ptr<CatalogEntry> QuackCatalog::CreateSchema(CatalogTransaction transac
 	auto remote_info = unique_ptr_cast<CreateInfo, CreateSchemaInfo>(info.Copy());
 	remote_info->StripCatalogQualification();
 	auto &quack_transaction = QuackTransaction::Get(transaction);
-	quack_transaction.Query(remote_info->ToString());
+	quack_transaction.Query(transaction.GetContext(), remote_info->ToString());
 	Invalidate();
 
 	auto existing = target_set.get().GetEntry(info.SchemaName().GetIdentifierName());
@@ -344,7 +344,7 @@ void QuackCatalog::DropSchema(ClientContext &context, DropInfo &info) {
 	auto drop_info = info.Copy();
 	drop_info->SetQualifiedName(remote_name);
 	auto &transaction = QuackTransaction::Get(context, *this);
-	transaction.Query(drop_info->ToString());
+	transaction.Query(context, drop_info->ToString());
 	Invalidate();
 }
 

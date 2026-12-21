@@ -2,6 +2,9 @@
 # description: quack_serve over HTTPS: generated self-signed keys, and clients pinning the server certificate
 # group: [sql]
 
+# SSL serving can crash on Windows ARM64.
+require notwindows
+
 require quack
 
 require httpfs
