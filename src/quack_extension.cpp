@@ -75,9 +75,7 @@ static TableFunction GetQuackIdentifyFunction() {
 	return fun;
 }
 
-//! Registers a setting that describes the node, not a session. It has one value per instance and can only be
-//! set globally: a remote client reads it from a session the server opens for it, and that session would not
-//! see a value set in another session.
+//! Register a setting at the global scope, for example to define Quack node configuration.
 static void AddNodeOption(DBConfig &config, const char *name, string description, LogicalType type,
                           Value default_value) {
 	ExtensionOption option(std::move(description), std::move(type), nullptr, std::move(default_value), SetScope::GLOBAL,
