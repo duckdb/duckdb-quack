@@ -12,7 +12,7 @@
 namespace duckdb {
 
 struct ClearCacheFunctionData : public TableFunctionData {
-	string catalog_name;
+	Value catalog_name;
 };
 
 struct ClearCacheGlobalState : public GlobalTableFunctionState {
@@ -28,7 +28,7 @@ unique_ptr<FunctionData> ClearCacheBind(ClientContext &context, TableFunctionBin
 	auto bind_data = make_uniq<ClearCacheFunctionData>();
 	if (!input.inputs.empty()) {
 		QuackCatalog::GetQuackCatalog(context, input.inputs[0]);
-		bind_data->catalog_name = input.inputs[0].GetValue<string>();
+		bind_data->catalog_name = input.inputs[0];
 	}
 	return_types.emplace_back(LogicalType::BOOLEAN);
 	names.emplace_back("Success");
@@ -46,21 +46,16 @@ void ClearQuackCaches(ClientContext &context) {
 	}
 }
 
-void ClearQuackCache(ClientContext &context, const string &catalog_name) {
-	auto name = Value(catalog_name);
-	QuackCatalog::GetQuackCatalog(context, name).Refresh(context);
-}
-
 void ClearCacheFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<ClearCacheFunctionData>();
 	auto &state = data_p.global_state->Cast<ClearCacheGlobalState>();
 	if (state.finished) {
 		return;
 	}
-	if (data.catalog_name.empty()) {
+	if (data.catalog_name.IsNull()) {
 		ClearQuackCaches(context);
 	} else {
-		ClearQuackCache(context, data.catalog_name);
+		QuackCatalog::GetQuackCatalog(context, data.catalog_name).Refresh(context);
 	}
 	output.data[0].SetValue(0, Value::BOOLEAN(true));
 	output.SetChildCardinality(1);
