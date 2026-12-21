@@ -20,12 +20,8 @@ static bool IsControlRequest(MessageType type) {
 	       type == MessageType::DISCONNECT_MESSAGE;
 }
 
-static idx_t RequestClockMillis() {
-	return NumericCast<idx_t>(TimePoint::GetTickMs());
-}
-
 static optional_idx ControlRequestDeadline(idx_t timeout) {
-	const auto now = RequestClockMillis();
+	const auto now = NumericCast<idx_t>(TimePoint::GetTickMs());
 	const auto maximum = NumericCast<idx_t>(
 	    std::chrono::duration_cast<milliseconds>(steady_clock::time_point::max().time_since_epoch()).count());
 	if (timeout == 0 || timeout > (maximum - now) / 1000) {
@@ -38,10 +34,12 @@ void QuackClient::ValidateControlTimeout(idx_t timeout_seconds) {
 	ControlRequestDeadline(timeout_seconds);
 }
 
-static void CheckControlDeadline(optional_idx deadline) {
-	if (deadline.IsValid() && RequestClockMillis() >= deadline.GetIndex()) {
+static optional_idx CheckControlDeadline(optional_idx deadline) {
+	auto remaining = HTTPInterruptState::RemainingTimeMs(deadline);
+	if (remaining == 0) {
 		throw IOException("Quack control request timed out");
 	}
+	return remaining;
 }
 
 static std::unique_lock<std::timed_mutex> LockRequest(std::timed_mutex &mutex, optional_idx deadline) {
@@ -278,8 +276,7 @@ void PinnedHttpsQuackClient::ConfigureTimeouts(optional_idx deadline) {
 	time_t seconds = 0;
 	time_t microseconds = 0;
 	if (deadline.IsValid()) {
-		const auto now = RequestClockMillis();
-		const auto remaining = deadline.GetIndex() > now ? deadline.GetIndex() - now : 1;
+		const auto remaining = CheckControlDeadline(deadline).GetIndex();
 		seconds = NumericCast<time_t>(remaining / 1000);
 		microseconds = NumericCast<time_t>((remaining % 1000) * 1000);
 		https_client->set_max_timeout(NumericCast<time_t>(remaining));
