@@ -150,16 +150,16 @@ QuackFetcher::QuackFetcher(ClientContext &context, QuackClientConnection &connec
 	}
 }
 
-void QuackFetcher::Start(ClientContext &context) {
-	TopUp(context);
+void QuackFetcher::Start() {
+	TopUp();
 }
 
 QuackFetcher::~QuackFetcher() {
 	StopAndDrain();
 }
 
-QuackFetchResult QuackFetcher::GetBatch(ClientContext &context, TableFunctionInput &input, optional_idx &claim,
-                                        idx_t &batch_index, vector<unique_ptr<DataChunk>> &chunks) {
+QuackFetchResult QuackFetcher::GetBatch(TableFunctionInput &input, optional_idx &claim, idx_t &batch_index,
+                                        vector<unique_ptr<DataChunk>> &chunks) {
 	if (!claim.IsValid()) {
 		claim = optional_idx(buffer->ClaimBatch());
 	}
@@ -168,7 +168,7 @@ QuackFetchResult QuackFetcher::GetBatch(ClientContext &context, TableFunctionInp
 		case QuackClaimPopStatus::BATCH:
 			batch_index = claim.GetIndex();
 			claim = optional_idx();
-			BatchConsumed(context);
+			BatchConsumed();
 			return QuackFetchResult::BATCH;
 		case QuackClaimPopStatus::FINISHED:
 			return QuackFetchResult::FINISHED;
@@ -177,7 +177,7 @@ QuackFetchResult QuackFetcher::GetBatch(ClientContext &context, TableFunctionInp
 			return QuackFetchResult::FINISHED;
 		case QuackClaimPopStatus::EMPTY: {
 			// refill any free pipeline slots before parking
-			TopUp(context);
+			TopUp();
 			if (input.results_execution_mode == AsyncResultsExecutionMode::TASK_EXECUTOR && input.interrupt_state) {
 				auto completion = buffer->RegisterWaiter(claim.GetIndex());
 				if (!completion || !completion->TryPark(*input.interrupt_state)) {
@@ -199,7 +199,7 @@ QuackFetchResult QuackFetcher::GetBatch(ClientContext &context, TableFunctionInp
 	}
 }
 
-void QuackFetcher::TopUp(ClientContext &context) {
+void QuackFetcher::TopUp() {
 	while (!stop && !no_more_fetches) {
 		auto current = outstanding.load();
 		if (current >= depth) {
@@ -233,9 +233,9 @@ void QuackFetcher::TopUp(ClientContext &context) {
 	}
 }
 
-void QuackFetcher::BatchConsumed(ClientContext &context) {
+void QuackFetcher::BatchConsumed() {
 	--outstanding;
-	TopUp(context);
+	TopUp();
 }
 
 void QuackFetcher::RecordReceived(idx_t index) {
