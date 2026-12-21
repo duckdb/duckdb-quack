@@ -111,6 +111,28 @@ SELECT uptime > INTERVAL 365 DAY FROM whoami();
 ----
 true
 
+# --- the identity belongs to the node: a session cannot have its own ---
+
+statement error
+SET SESSION whoami_name = 'session-only';
+----
+cannot be set as a session variable - it can only be set globally
+
+statement error
+SET SESSION whoami_started_at = '2021-01-01 00:00:00';
+----
+cannot be set as a session variable - it can only be set globally
+
+statement error
+SET SESSION quack_loaded_at_us = 0;
+----
+cannot be set as a session variable - it can only be set globally
+
+query I
+SELECT name FROM whoami();
+----
+test-node
+
 # --- direct SET also works (quack_identify is sugar, not gatekeeper) ---
 
 statement ok

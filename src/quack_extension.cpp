@@ -75,6 +75,17 @@ static TableFunction GetQuackIdentifyFunction() {
 	return fun;
 }
 
+//! Registers a setting that describes the node, not a session. It has one value per instance and can only be
+//! set globally: a remote client reads it from a session the server opens for it, and that session would not
+//! see a value set in another session.
+static void AddNodeOption(DBConfig &config, const char *name, string description, LogicalType type,
+                          Value default_value) {
+	ExtensionOption option(std::move(description), std::move(type), nullptr, std::move(default_value), SetScope::GLOBAL,
+	                       false, false);
+	option.supports_session = false;
+	config.AddExtensionOption(Identifier(name), std::move(option));
+}
+
 static void LoadInternal(ExtensionLoader &loader) {
 	loader.SetDescription("The DuckDB 'Quack' Client/Server Protocol");
 
@@ -174,22 +185,22 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	// Process-wide fallback anchor for whoami().uptime when whoami_started_at isn't set.
 	// Stored as BIGINT epoch-microseconds to stay TZ-invariant regardless of ICU state.
-	config.AddExtensionOption("quack_loaded_at_us", "Epoch microseconds at extension load", LogicalType::BIGINT,
-	                          Value::BIGINT(Timestamp::GetCurrentTimestamp().value));
+	AddNodeOption(config, "quack_loaded_at_us", "Epoch microseconds at extension load", LogicalType::BIGINT,
+	              Value::BIGINT(Timestamp::GetCurrentTimestamp().value));
 
-	// whoami() identity fields — global settings so they propagate across all sessions
-	// (quack_query creates fresh server-side sessions that wouldn't see per-connection state).
-	// The name defaults to a random readable one, fixed for the life of the instance. Set it to '' to opt out.
+	// whoami() identity fields.
+	// The name defaults to one draw of whoami_random_name(), fixed for the life of the instance.
 	RandomEngine name_engine;
-	config.AddExtensionOption("whoami_name", "Human-readable name for this node", LogicalType::VARCHAR,
-	                          Value(QuackNodeName(name_engine.NextRandomInteger())));
-	config.AddExtensionOption("whoami_provider", "Deployment provider (ec2, docker, local, ...)", LogicalType::VARCHAR,
-	                          Value(""));
-	config.AddExtensionOption("whoami_hostname", "Network hostname / public address", LogicalType::VARCHAR, Value(""));
-	config.AddExtensionOption("whoami_region", "Deployment region", LogicalType::VARCHAR, Value(""));
-	config.AddExtensionOption("whoami_started_at", "Node start time (ISO-8601 TIMESTAMP)", LogicalType::VARCHAR,
-	                          Value(""));
-	config.AddExtensionOption("whoami_meta", "Provider-specific metadata as JSON", LogicalType::VARCHAR, Value("{}"));
+	AddNodeOption(config, "whoami_name",
+	              "Human-readable name for this node; defaults to a random one, as whoami_random_name() returns. "
+	              "Set to '' to opt out.",
+	              LogicalType::VARCHAR, Value(QuackNodeName(name_engine.NextRandomInteger())));
+	AddNodeOption(config, "whoami_provider", "Deployment provider (ec2, docker, local, ...)", LogicalType::VARCHAR,
+	              Value(""));
+	AddNodeOption(config, "whoami_hostname", "Network hostname / public address", LogicalType::VARCHAR, Value(""));
+	AddNodeOption(config, "whoami_region", "Deployment region", LogicalType::VARCHAR, Value(""));
+	AddNodeOption(config, "whoami_started_at", "Node start time (ISO-8601 TIMESTAMP)", LogicalType::VARCHAR, Value(""));
+	AddNodeOption(config, "whoami_meta", "Provider-specific metadata as JSON", LogicalType::VARCHAR, Value("{}"));
 
 	loader.GetDatabaseInstance().GetLogManager().RegisterLogType(make_uniq<QuackLogType>());
 
