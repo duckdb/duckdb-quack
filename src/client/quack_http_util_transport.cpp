@@ -9,8 +9,10 @@ namespace duckdb {
 
 QuackHttpUtilTransport::QuackHttpUtilTransport(DatabaseInstance &db_p, const QuackClientEndpoint &endpoint_p)
     : db(db_p), endpoint(endpoint_p) {
+	// first, so that an extra header of the same name does not replace it
+	headers.Insert("Content-Type", CONTENT_TYPE);
 	for (auto &header : endpoint.ExtraHttpHeaders()) {
-		extra_headers.Insert(header.first, header.second);
+		headers.Insert(header.first, header.second);
 	}
 }
 
@@ -54,7 +56,6 @@ string QuackHttpUtilTransport::Post(const QuackTransportRequest &request) {
 	EnsureHttpParams(request);
 	auto &http_util = HTTPUtil::Get(db);
 	auto request_url = endpoint.HttpEndpoint();
-	HTTPHeaders headers = extra_headers;
 	PostRequestInfo post_request(request_url, headers, *http_params, request.data, request.size);
 	unique_ptr<HTTPResponse> response;
 	try {

@@ -36,8 +36,8 @@ private:
 	DatabaseInstance &db;
 	QuackClientEndpoint endpoint;
 	unique_ptr<HTTPParams> http_params;
-	//! The extra HTTP headers of the endpoint, sent with every request.
-	HTTPHeaders extra_headers;
+	//! Sent with every request: the content type and the extra HTTP headers of the endpoint.
+	HTTPHeaders headers;
 	//! Persistent keep-alive HTTP client: reused across requests so the TCP connection (and its
 	//! warm congestion window) survives between POSTs; replaced by the retry path on dead sockets.
 	unique_ptr<HTTPClient> http_client;

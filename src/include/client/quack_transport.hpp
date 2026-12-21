@@ -39,6 +39,10 @@ struct QuackTransportRequest {
 //! encoding, decoding, the Quack log and the locking are QuackClient's.
 class QuackTransport {
 public:
+	//! The media type of a serialized Quack message. Every request carries it as its Content-Type.
+	static constexpr const char *CONTENT_TYPE = "application/vnd.duckdb";
+
+public:
 	virtual ~QuackTransport() = default;
 
 	//! POST the bytes to the endpoint and return the response body. Throws on failure. Not thread-safe:

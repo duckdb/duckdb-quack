@@ -61,8 +61,7 @@ string QuackPinnedTransport::Post(const QuackTransportRequest &request) {
 		https_client->set_read_timeout(2, 0);
 		https_client->set_write_timeout(2, 0);
 	}
-	auto result =
-	    https_client->Post(endpoint.Path(), const_char_ptr_cast(request.data), request.size, "application/vnd.duckdb");
+	auto result = https_client->Post(endpoint.Path(), const_char_ptr_cast(request.data), request.size, CONTENT_TYPE);
 	if (!result) {
 		auto error = result.error();
 		if (error == duckdb_httplib_openssl::Error::SSLServerVerification) {

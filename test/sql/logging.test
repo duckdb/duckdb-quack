@@ -157,6 +157,12 @@ select count(*) > 0 from duckdb_logs_parsed('HTTP') where request.url like '%/qu
 ----
 true
 
+# every request declares the media type of a Quack message
+query II
+select count(*) > 0, count(*) filter (request.headers['Content-Type'] is distinct from 'application/vnd.duckdb') from duckdb_logs_parsed('HTTP') where request.url like '%/quack'
+----
+true	0
+
 # --- HTTP logging (async insert path) ---
 # The async bulk-INSERT SEND_DATA POSTs must show up in the HTTP transport log, not just the Quack log.
 
