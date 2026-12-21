@@ -33,8 +33,6 @@ void UriParser(const DataChunk &args, ExpressionState &, Vector &result) {
 // WhoamiRandomName
 //===--------------------------------------------------------------------===//
 struct WhoamiRandomNameLocalState : public FunctionLocalState {
-	//! One engine per thread, seeded from the operating system. It is not the client's engine, so setseed() has
-	//! no effect on the names.
 	RandomEngine engine;
 };
 

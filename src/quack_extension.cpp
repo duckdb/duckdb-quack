@@ -189,11 +189,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	              Value::BIGINT(Timestamp::GetCurrentTimestamp().value));
 
 	// whoami() identity fields.
-	// The name defaults to one draw of whoami_random_name(), fixed for the life of the instance.
 	RandomEngine name_engine;
-	AddNodeOption(config, "whoami_name",
-	              "Human-readable name for this node; defaults to a random one, as whoami_random_name() returns. "
-	              "Set to '' to opt out.",
+	AddNodeOption(config, "whoami_name", "Human-readable name for this node, set to '' to opt out.",
 	              LogicalType::VARCHAR, Value(QuackNodeName(name_engine.NextRandomInteger())));
 	AddNodeOption(config, "whoami_provider", "Deployment provider (ec2, docker, local, ...)", LogicalType::VARCHAR,
 	              Value(""));
