@@ -302,7 +302,7 @@ unique_ptr<GlobalTableFunctionState> QuackScanInitGlobal(ClientContext &context,
 		// start pipelining FETCH requests on the ASYNC pool before the first scan call
 		global_state->fetcher = make_shared_ptr<QuackFetcher>(context, *bind_data.client_connection, query_uuid,
 		                                                      QuackFetcher::GetReadAheadDepth(context));
-		global_state->fetcher->Start(context);
+		global_state->fetcher->Start();
 	}
 	return std::move(global_state);
 }
@@ -414,7 +414,7 @@ static void QuackScan(ClientContext &context, TableFunctionInput &input, DataChu
 		if (local_state.results.empty() && global_state.fetcher && !local_state.fetch_exhausted) {
 			idx_t batch_index;
 			vector<unique_ptr<DataChunk>> chunks;
-			switch (global_state.fetcher->GetBatch(context, input, local_state.fetch_claim, batch_index, chunks)) {
+			switch (global_state.fetcher->GetBatch(input, local_state.fetch_claim, batch_index, chunks)) {
 			case QuackFetchResult::BATCH: {
 				// tag fetched chunks exactly like the initial batch (see QuackScanInitGlobal)
 				for (auto &chunk : chunks) {
