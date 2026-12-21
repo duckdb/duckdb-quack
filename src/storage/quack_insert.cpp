@@ -76,7 +76,7 @@ unique_ptr<GlobalSinkState> QuackInsert::GetGlobalSinkState(ClientContext &conte
 	    SQLString(stream_id), StructPrototype(types), order_mode != AppendOrderMode::UNORDERED ? "true" : "false");
 
 	if (!context.transaction.IsAutoCommit()) {
-		QuackTransaction::Get(context, quack_catalog).ForceStart();
+		QuackTransaction::Get(context, quack_catalog).ForceStart(context);
 	}
 
 	// inline_rows = 0, because the statement waits for our batches and has no row to answer with. The

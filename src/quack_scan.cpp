@@ -96,7 +96,7 @@ static unique_ptr<FunctionData> QuackScanBindCatalogName(ClientContext &context,
 	if (use_transaction) {
 		// start a transaction if "use_transaction" is specified
 		auto &transaction = QuackTransaction::Get(context, catalog);
-		transaction.ForceStart();
+		transaction.ForceStart(context);
 	}
 
 	// TODO some of this stuff below is duplicated af
@@ -441,7 +441,7 @@ InsertionOrderPreservingMap<string> QuackScanToString(TableFunctionToStringInput
 	return result;
 }
 
-void QuackScanSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+void QuackScanSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
                         const BoundTableFunction &function) {
 	throw NotImplementedException("Quack scans cannot be serialized (yet?)");
 }

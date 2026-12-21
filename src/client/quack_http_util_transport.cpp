@@ -10,9 +10,9 @@ namespace duckdb {
 QuackHttpUtilTransport::QuackHttpUtilTransport(DatabaseInstance &db_p, const QuackClientEndpoint &endpoint_p)
     : db(db_p), endpoint(endpoint_p) {
 	// first, so that an extra header of the same name does not replace it
-	headers.Insert("Content-Type", CONTENT_TYPE);
+	headers.InsertIfAbsent("Content-Type", CONTENT_TYPE);
 	for (auto &header : endpoint.ExtraHttpHeaders()) {
-		headers.Insert(header.first, header.second);
+		headers.InsertIfAbsent(header.first, header.second);
 	}
 }
 

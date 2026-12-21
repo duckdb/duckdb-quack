@@ -9,7 +9,7 @@ QuackTransactionManager::QuackTransactionManager(AttachedDatabase &db_p, QuackCa
     : TransactionManager(db_p), quack_catalog(quack_catalog_p) {
 }
 
-Transaction &QuackTransactionManager::StartTransaction(ClientContext &context) {
+Transaction &QuackTransactionManager::StartTransaction(Context &context, MetaTransaction &) {
 	auto transaction = make_uniq<QuackTransaction>(quack_catalog, *this, context);
 	transaction->Start();
 	auto &result = *transaction;
@@ -21,7 +21,7 @@ ErrorData QuackTransactionManager::CommitTransaction(ClientContext &context, Tra
 	auto &quack_transaction = transaction.Cast<QuackTransaction>();
 	ErrorData error;
 	try {
-		quack_transaction.Commit();
+		quack_transaction.Commit(context);
 	} catch (const std::exception &ex) {
 		error = ErrorData(ex);
 	} catch (...) {
@@ -34,11 +34,11 @@ ErrorData QuackTransactionManager::CommitTransaction(ClientContext &context, Tra
 	return error;
 }
 
-void QuackTransactionManager::RollbackTransaction(Transaction &transaction) {
+void QuackTransactionManager::RollbackTransaction(ClientContext &context, Transaction &transaction) {
 	auto &quack_transaction = transaction.Cast<QuackTransaction>();
 	std::exception_ptr failure;
 	try {
-		quack_transaction.Rollback();
+		quack_transaction.Rollback(context);
 	} catch (...) {
 		failure = std::current_exception();
 	}

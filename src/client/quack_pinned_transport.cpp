@@ -71,7 +71,7 @@ string QuackPinnedTransport::Post(const QuackTransportRequest &request) {
 	// A request reaches an external resource, so the file access settings decide whether it may be made. For the
 	// other transport HTTPUtil::Request checks that; the error is the one that transport gives.
 	auto request_url = endpoint.HttpEndpoint();
-	if (!db.config.CanAccessFile(request_url, FileType::FILE_TYPE_REGULAR)) {
+	if (!db.config.CanAccessFile(db.GetContext(), request_url, FileType::FILE_TYPE_REGULAR)) {
 		PermissionException error("Cannot access \"%s\" - file system operations are disabled by configuration",
 		                          request_url);
 		throw IOException("Failed to send message: %s", ErrorData(error).Message());

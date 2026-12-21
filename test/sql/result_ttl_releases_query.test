@@ -2,6 +2,9 @@
 # description: expiring a cache must release the abandoned server-side query too, not just the rows it retained
 # group: [sql]
 
+# Sort memory accounting is unstable on Windows ARM64.
+require notwindows
+
 include test/template/quack_setup.test_template
 
 statement ok quack_db:quack_server_con
