@@ -21,7 +21,7 @@ void QuackHttpUtilTransport::EnsureHttpParams(const QuackTransportRequest &reque
 	auto context = request.context;
 	if (!http_params) {
 		auto &http_util = HTTPUtil::Get(db);
-		auto request_url = endpoint.HttpUrl() + "/quack";
+		auto request_url = endpoint.HttpEndpoint();
 		if (context && context->transaction.HasActiveTransaction()) {
 			http_params = http_util.InitializeParameters(*context, request_url);
 		} else {
@@ -53,7 +53,7 @@ void QuackHttpUtilTransport::EnsureHttpParams(const QuackTransportRequest &reque
 string QuackHttpUtilTransport::Post(const QuackTransportRequest &request) {
 	EnsureHttpParams(request);
 	auto &http_util = HTTPUtil::Get(db);
-	auto request_url = endpoint.HttpUrl() + "/quack";
+	auto request_url = endpoint.HttpEndpoint();
 	HTTPHeaders headers = extra_headers;
 	PostRequestInfo post_request(request_url, headers, *http_params, request.data, request.size);
 	unique_ptr<HTTPResponse> response;

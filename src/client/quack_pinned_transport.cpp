@@ -62,7 +62,7 @@ string QuackPinnedTransport::Post(const QuackTransportRequest &request) {
 		https_client->set_write_timeout(2, 0);
 	}
 	auto result =
-	    https_client->Post("/quack", const_char_ptr_cast(request.data), request.size, "application/vnd.duckdb");
+	    https_client->Post(endpoint.Path(), const_char_ptr_cast(request.data), request.size, "application/vnd.duckdb");
 	if (!result) {
 		auto error = result.error();
 		if (error == duckdb_httplib_openssl::Error::SSLServerVerification) {
@@ -70,12 +70,12 @@ string QuackPinnedTransport::Post(const QuackTransportRequest &request) {
 			                  "ssl_fingerprint",
 			                  endpoint.HttpUrl());
 		}
-		throw IOException("Failed to send message: %s error for HTTP POST to '%s/quack'",
-		                  duckdb_httplib_openssl::to_string(error), endpoint.HttpUrl());
+		throw IOException("Failed to send message: %s error for HTTP POST to '%s'",
+		                  duckdb_httplib_openssl::to_string(error), endpoint.HttpEndpoint());
 	}
 	if (result->status != 200) {
-		throw IOException("Failed to send message: HTTP %d for HTTP POST to '%s/quack'", result->status,
-		                  endpoint.HttpUrl());
+		throw IOException("Failed to send message: HTTP %d for HTTP POST to '%s'", result->status,
+		                  endpoint.HttpEndpoint());
 	}
 	return std::move(result->body);
 }
