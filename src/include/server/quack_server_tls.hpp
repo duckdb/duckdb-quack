@@ -16,12 +16,14 @@ struct ssl_ctx_st;
 namespace duckdb {
 
 class ClientContext;
+class Context;
 class FileSystem;
 
 //! The certificate and private key a server presents, as a pair of PEM files.
 struct QuackServerCertificate {
 	static bool Exists(FileSystem &fs, const string &cert_file, const string &key_file);
-	static QuackServerCertificate GetOrGenerate(FileSystem &fs, const string &directory_p, bool &generated);
+	static QuackServerCertificate GetOrGenerate(FileSystem &fs, Context &context, const string &directory_p,
+	                                            bool &generated);
 
 	//! The certificate file, as PEM text: the server's certificate, followed by its intermediate certificates if any.
 	string ReadCertificate(FileSystem &fs) const;
@@ -50,7 +52,7 @@ public:
 	}
 	//! During execute, (generate and) select the certificate which the server uses. This function has side effects so
 	//! it should not be executed during bind.
-	QuackServerCertificate ResolveCertificate(FileSystem &fs) const;
+	QuackServerCertificate ResolveCertificate(FileSystem &fs, Context &context) const;
 
 private:
 	enum class Mode : uint8_t { DISABLED, DEFAULT_CERTIFICATE, CERTIFICATE };

@@ -96,7 +96,7 @@ static unique_ptr<FunctionData> QuackScanBindCatalogName(ClientContext &context,
 	if (use_transaction) {
 		// start a transaction if "use_transaction" is specified
 		auto &transaction = QuackTransaction::Get(context, catalog);
-		transaction.ForceStart();
+		transaction.ForceStart(context);
 	}
 
 	// TODO some of this stuff below is duplicated af

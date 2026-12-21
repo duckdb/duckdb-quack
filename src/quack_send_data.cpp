@@ -228,7 +228,7 @@ public:
 	optional_idx Finish(ClientContext &context, idx_t total_batches) override {
 		// Drain every send first. The buffer checks the count when the terminal message arrives.
 		queue->Close();
-		context.BlockingInterruptCheck();
+		context.InterruptCheck();
 		// The terminal send may commit the INSERT, so wait for its result without caller cancellation.
 		context.SuppressInterrupts();
 

@@ -1,3 +1,4 @@
+#include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -209,7 +210,7 @@ QuackServer::QuackServer(ClientContext &context_p, const QuackListenOptions &opt
 	auto &tls = options.Tls();
 	if (tls.Enabled()) {
 		auto &fs = FileSystem::GetFileSystem(context_p);
-		certificate = tls.ResolveCertificate(fs);
+		certificate = tls.ResolveCertificate(fs, context_p.GetContext());
 		certificate_fingerprint = certificate->Fingerprint(fs);
 	}
 	server_hmac_key = QuackRandomToken(*context_p.db);

@@ -20,20 +20,20 @@ enum class QuackTransactionState { TRANSACTION_NOT_YET_STARTED, TRANSACTION_STAR
 
 class QuackTransaction : public Transaction {
 public:
-	QuackTransaction(QuackCatalog &quack_catalog_p, TransactionManager &manager_p, ClientContext &context_p);
+	QuackTransaction(QuackCatalog &quack_catalog_p, TransactionManager &manager_p, Context &context_p);
 	~QuackTransaction() override;
 
 	//! Lazily start a transaction - this won't actually do anything until the first query is fired
 	void Start();
 	//! Forcibly start a transaction - ensure we actually start a transaction server-side
-	void ForceStart();
-	void Commit();
-	void Rollback();
+	void ForceStart(ClientContext &context);
+	void Commit(ClientContext &context);
+	void Rollback(ClientContext &context);
 
 	static QuackTransaction &Get(ClientContext &context, Catalog &catalog);
 	static QuackTransaction &Get(CatalogTransaction transaction);
 
-	unique_ptr<ColumnDataCollection> Query(const string &query);
+	unique_ptr<ColumnDataCollection> Query(ClientContext &context, const string &query);
 
 	idx_t StartVersion() const {
 		return start_version;

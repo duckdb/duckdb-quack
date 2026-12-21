@@ -142,7 +142,7 @@ void QuackClient::LogRequest(Logger &logger, MessageType request_type, const str
 HttpsQuackClient::HttpsQuackClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p)
     : QuackClient(db, endpoint_p) {
 	for (auto &header : endpoint.ExtraHttpHeaders()) {
-		extra_headers.Insert(header.first, header.second);
+		extra_headers.InsertIfAbsent(header.first, header.second);
 	}
 }
 
