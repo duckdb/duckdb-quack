@@ -7,10 +7,10 @@ require json
 
 include test/template/quack_setup.test_template
 
-# --- whoami_random_name(): adjective-duck-xx, with xx two hex digits ---
+# --- whoami_random_name(): adjective-duck-xxxx, with xxxx four hex digits ---
 
 query I
-SELECT bool_and(regexp_full_match(whoami_random_name(), '[a-z]+-[a-z]+-[0-9a-f]{2}')) FROM range(10000);
+SELECT bool_and(regexp_full_match(whoami_random_name(), '[a-z]+-[a-z]+-[0-9a-f]{4}')) FROM range(10000);
 ----
 true
 
@@ -20,12 +20,14 @@ SELECT count(DISTINCT whoami_random_name()) > 1000 FROM range(10000);
 ----
 true
 
-# every word and every suffix is drawn: 32 adjectives, 32 ducks, 256 suffixes
-query III
-SELECT count(DISTINCT parts[1]), count(DISTINCT parts[2]), count(DISTINCT parts[3])
+# every word is drawn, and every hex digit in every position of the suffix: 32 adjectives, 32 ducks, 16 digits
+query IIIIII
+SELECT count(DISTINCT parts[1]), count(DISTINCT parts[2]),
+       count(DISTINCT parts[3][1]), count(DISTINCT parts[3][2]),
+       count(DISTINCT parts[3][3]), count(DISTINCT parts[3][4])
 FROM (SELECT string_split(whoami_random_name(), '-') AS parts FROM range(100000));
 ----
-32	32	256
+32	32	16	16	16	16
 
 # --- whoami().name: one name for the node, whichever session asks and however it was set ---
 
@@ -40,7 +42,7 @@ statement ok quack_db:client_con
 SET VARIABLE generated_name = (SELECT name FROM whoami());
 
 query I quack_db:client_con
-SELECT regexp_full_match(getvariable('generated_name'), '[a-z]+-[a-z]+-[0-9a-f]{2}');
+SELECT regexp_full_match(getvariable('generated_name'), '[a-z]+-[a-z]+-[0-9a-f]{4}');
 ----
 true
 
@@ -68,7 +70,7 @@ statement ok quack_db:client_con
 SET whoami_name = whoami_random_name();
 
 query I quack_db:client_con
-SELECT regexp_full_match(name, '[a-z]+-[a-z]+-[0-9a-f]{2}') FROM whoami();
+SELECT regexp_full_match(name, '[a-z]+-[a-z]+-[0-9a-f]{4}') FROM whoami();
 ----
 true
 
@@ -93,7 +95,7 @@ SELECT name FROM quack_query({server}, 'SELECT name FROM whoami()', token='asdf'
 identified
 
 query I
-SELECT regexp_full_match(name, '[a-z]+-[a-z]+-[0-9a-f]{2}') FROM whoami();
+SELECT regexp_full_match(name, '[a-z]+-[a-z]+-[0-9a-f]{4}') FROM whoami();
 ----
 true
 

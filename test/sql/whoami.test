@@ -12,7 +12,7 @@ require httpfs
 # name is a generated readable one; provider/hostname/region are NULL; uptime is non-negative; meta auto-filled.
 
 query I
-SELECT regexp_full_match(name, '[a-z]+-[a-z]+-[0-9a-f]{2}') FROM whoami();
+SELECT regexp_full_match(name, '[a-z]+-[a-z]+-[0-9a-f]{4}') FROM whoami();
 ----
 true
 
