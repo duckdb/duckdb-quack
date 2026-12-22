@@ -27,6 +27,9 @@ class DatabaseInstance;
 //! httplib+OpenSSL directly: the httpfs transport has no pinning hook.
 class QuackPinnedTransport : public QuackTransport {
 public:
+	//! How long opening a connection may take: the TCP connect and the TLS handshake. A request that waits
+	//! shorter than this (see QuackTransportRequest::timeout_seconds) bounds it further.
+	static constexpr idx_t CONNECT_TIMEOUT_SECONDS = 30;
 	//! How long closing the connection waits for the server to acknowledge it.
 	static constexpr idx_t CLOSE_TIMEOUT_SECONDS = 2;
 
@@ -37,7 +40,8 @@ public:
 	string Post(const QuackTransportRequest &request) override;
 
 private:
-	//! Make the client wait this long from here on: for a new connection, and on the one it has open.
+	//! Make the client wait this long for the server from here on, also on the connection it has open. A new
+	//! connection is opened within CONNECT_TIMEOUT_SECONDS, or within this if it is shorter.
 	void SetTimeout(idx_t seconds);
 
 private:

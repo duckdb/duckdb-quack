@@ -54,7 +54,10 @@ void QuackPinnedTransport::SetTimeout(idx_t seconds) {
 		return;
 	}
 	auto timeout = NumericCast<time_t>(seconds);
-	https_client->set_connection_timeout(timeout, 0);
+	// Opening a connection is the same work whatever the request is, so it does not get the hours a statement
+	// may take to answer. It does not get longer than the request is willing to wait either.
+	auto connect_timeout = NumericCast<time_t>(MinValue<idx_t>(seconds, CONNECT_TIMEOUT_SECONDS));
+	https_client->set_connection_timeout(connect_timeout, 0);
 	https_client->set_read_timeout(timeout, 0);
 	https_client->set_write_timeout(timeout, 0);
 	// The client gives a connection these timeouts once, when it opens it, and what it does without a request

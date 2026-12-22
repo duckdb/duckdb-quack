@@ -29,8 +29,9 @@ struct QuackTransportRequest {
 	//! Where the transport logs this request, see QuackClient::SetRequestLogger. Null when no query has the
 	//! client checked out.
 	shared_ptr<Logger> logger;
-	//! How long the transport waits, in seconds: for the connection, and after that for the peer whenever it
-	//! sends or receives. It bounds a silence, not the request as a whole.
+	//! How long the transport waits for the peer whenever it sends or receives, in seconds. It bounds a
+	//! silence, not the request as a whole. QuackClient picks it by the type of the message. Opening a
+	//! connection never takes longer than this; a transport may bound that further.
 	idx_t timeout_seconds;
 };
 

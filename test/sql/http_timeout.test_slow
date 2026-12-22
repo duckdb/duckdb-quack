@@ -45,6 +45,42 @@ SELECT count(*) FROM exec_log;
 ----
 2
 
+# A heartbeat waits a few seconds for its answer (QuackClient::CONTROL_TIMEOUT_SECONDS), a statement for as long
+# as it takes. Both are sent over the same pooled clients, so a statement has to get its own limit back on a
+# client that sent a heartbeat last. The statements below take longer than a heartbeat waits.
+statement ok
+ATTACH {server} AS after_heartbeat (token 'asdf', heartbeat_timeout 1);
+
+statement ok
+ATTACH {pinned} AS after_heartbeat_pinned (token 'asdf', heartbeat_timeout 1, ssl_fingerprint '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+
+# several heartbeats pass over the one pooled client of each
+sleep 2 seconds
+
+# both at once, to wait for the statements only once
+concurrentloop transport 0 2
+
+onlyif transport=0
+statement ok
+FROM after_heartbeat.query('INSERT INTO exec_log SELECT now(), sleep_ms(7000)')
+
+onlyif transport=1
+statement ok
+FROM after_heartbeat_pinned.query('INSERT INTO exec_log SELECT now(), sleep_ms(7000)')
+
+endloop
+
+query I quack_db:quack_server_con
+SELECT count(*) FROM exec_log;
+----
+4
+
+statement ok
+DETACH after_heartbeat;
+
+statement ok
+DETACH after_heartbeat_pinned;
+
 statement ok quack_db:quack_server_con
 call quack_stop({pinned});
 

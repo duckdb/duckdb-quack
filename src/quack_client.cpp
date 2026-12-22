@@ -83,23 +83,31 @@ void QuackClient::LogRequest(Logger &logger, MessageType request_type, const str
 	logger.WriteLog(QuackLogType::NAME, QuackLogType::LEVEL, msg);
 }
 
-void QuackClient::PrepareTeardownRequest() {
-	teardown_request = true;
+//! How long a request of this type waits for the server, see the constants in QuackClient.
+static idx_t ResponseTimeout(MessageType request_type) {
+	switch (request_type) {
+	case MessageType::HEARTBEAT_REQUEST:
+	case MessageType::CANCEL_REQUEST:
+		return QuackClient::CONTROL_TIMEOUT_SECONDS;
+	case MessageType::CONNECTION_REQUEST:
+		return QuackClient::CONNECTION_TIMEOUT_SECONDS;
+	case MessageType::DISCONNECT_MESSAGE:
+		return QuackClient::TEARDOWN_TIMEOUT_SECONDS;
+	default:
+		return QuackClient::REQUEST_TIMEOUT_SECONDS;
+	}
 }
 
-string QuackClient::PostRawLocked(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) {
+string QuackClient::PostRawLocked(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size,
+                                  idx_t timeout_seconds) {
 	// Every request passes here, whatever the transport: what has to hold for all of them is decided here.
-	idx_t timeout_seconds = REQUEST_TIMEOUT_SECONDS;
-	if (teardown_request) {
-		timeout_seconds = TEARDOWN_TIMEOUT_SECONDS;
-	}
 	QuackTransportRequest request {data, size, context, request_logger, timeout_seconds};
 	return transport->Post(request);
 }
 
 string QuackClient::PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) {
 	lock_guard<mutex> guard(request_mutex);
-	return PostRawLocked(context, data, size);
+	return PostRawLocked(context, data, size, REQUEST_TIMEOUT_SECONDS);
 }
 
 unique_ptr<QuackMessage> QuackClient::RequestInternal(optional_ptr<ClientContext> context,
@@ -110,7 +118,8 @@ unique_ptr<QuackMessage> QuackClient::RequestInternal(optional_ptr<ClientContext
 
 	auto start_time = QuackNowMillis();
 	EncodeRequest(context, *request_message, write_stream);
-	auto response_body = PostRawLocked(context, write_stream.GetData(), write_stream.GetPosition());
+	auto response_body = PostRawLocked(context, write_stream.GetData(), write_stream.GetPosition(),
+	                                   ResponseTimeout(request_message->Type()));
 	auto response_message = DecodeResponse(response_body);
 	auto duration_ms = QuackNowMillis() - start_time;
 
@@ -157,9 +166,7 @@ QuackClientConnection::~QuackClientConnection() {
 	if (!cached_clients.empty()) {
 		try {
 			auto &client = cached_clients.back();
-			// A dead peer at teardown must not block the destructor for the full request timeout (which
-			// task dispatch may have set to an hour). Bound the transport first.
-			client->PrepareTeardownRequest();
+			// Best effort: a server that is gone does not hold this up, see TEARDOWN_TIMEOUT_SECONDS.
 			client->Request<SuccessResponse>(nullptr, make_uniq<DisconnectMessage>(connection_id));
 		} catch (...) {
 		}

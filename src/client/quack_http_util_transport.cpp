@@ -45,8 +45,14 @@ void QuackHttpUtilTransport::EnsureHttpParams(const QuackTransportRequest &reque
 		http_params->timeout_usec = 0;
 		if (http_client) {
 			// A client takes its settings from the parameters when it is made. The one we keep was made with
-			// the previous timeout, so hand it the parameters again.
-			http_client->Initialize(*http_params);
+			// the previous timeout, so hand it the parameters again. If that fails the client may be left with
+			// either timeout, while the parameters already say the new one: drop it, the next request makes one.
+			try {
+				http_client->Initialize(*http_params);
+			} catch (...) {
+				http_client.reset();
+				throw;
+			}
 		}
 	}
 }

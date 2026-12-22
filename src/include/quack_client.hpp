@@ -22,10 +22,20 @@ optional_idx QuackActiveClientQueryId(ClientContext &context);
 //! business (see QuackTransport); everything else about a request happens here, once.
 class QuackClient {
 public:
-	//! How long a request waits for the server. That long, because a server that is still computing sends
-	//! nothing: noticing a server that is gone is the heartbeat's job, not the transport's.
+	//! How long a request waits for the server depends on what it asks for, see ResponseTimeout in
+	//! quack_client.cpp.
+	//!
+	//! A statement, a fetch and a batch of data wait this long, because a server that is still computing or
+	//! that holds a sender back sends nothing. Nothing else bounds them: a failed heartbeat does not abort a
+	//! request that is waiting, so against a server that is gone they wait this long too.
 	static constexpr idx_t REQUEST_TIMEOUT_SECONDS = 86400;
-	//! How long the final, best-effort DisconnectMessage waits, see PrepareTeardownRequest.
+	//! The connection request: the server runs its authentication query before it answers.
+	static constexpr idx_t CONNECTION_TIMEOUT_SECONDS = 30;
+	//! A heartbeat and a cancel. The server answers these without running a statement, so a silence means it
+	//! is gone. Both are sent from places that must not wait: the heartbeat thread is joined on DETACH, and
+	//! a cancel is sent from a destructor with the connection locked.
+	static constexpr idx_t CONTROL_TIMEOUT_SECONDS = 5;
+	//! The final, best-effort DisconnectMessage: a server that is gone must not hold up the destructor.
 	static constexpr idx_t TEARDOWN_TIMEOUT_SECONDS = 2;
 
 public:
@@ -59,13 +69,9 @@ public:
 	//! POST already-serialized request bytes and return the raw response body, throwing on transport failure.
 	//! Lets an async sender serialize on a producer thread and perform the blocking POST from the ASYNC pool;
 	//! pass context=nullptr when called off the execution thread (parameters fall back to the database).
+	//! The bytes say nothing about the message, so this waits REQUEST_TIMEOUT_SECONDS: it is for the fetches
+	//! and the batches of data, which need that.
 	string PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size);
-
-	//! Best-effort teardown hint: bound the transport for subsequent (final DisconnectMessage) requests so a
-	//! gone/half-open peer cannot block the destructor for the full request timeout: from here on a request
-	//! waits TEARDOWN_TIMEOUT_SECONDS instead of REQUEST_TIMEOUT_SECONDS. Not thread-safe — call on a client
-	//! that is being torn down and will issue at most one more request.
-	void PrepareTeardownRequest();
 
 	//! Encode a request (inject client_query_id when a query is active, then serialize) into `out`.
 	//! Protocol-level and lock-free; the caller owns `out` and any locking around it.
@@ -105,8 +111,9 @@ public:
 private:
 	unique_ptr<QuackMessage> RequestInternal(optional_ptr<ClientContext> context,
 	                                         unique_ptr<QuackMessage> request_message);
-	//! POST bytes assuming request_mutex is already held.
-	string PostRawLocked(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size);
+	//! POST bytes and wait `timeout_seconds` for the server, assuming request_mutex is already held.
+	string PostRawLocked(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size,
+	                     idx_t timeout_seconds);
 	//! Resolve the logger for a request: the context (per-query) logger when available, else the db logger.
 	Logger &GetRequestLogger(optional_ptr<ClientContext> context);
 
@@ -119,9 +126,6 @@ private:
 	shared_ptr<Logger> request_logger;
 	//! See SetOwnerConnection
 	optional_ptr<const QuackClientConnection> owner_connection;
-	//! Set by PrepareTeardownRequest(): the requests from here on are the final best-effort DisconnectMessage,
-	//! which must not hang on a dead peer.
-	bool teardown_request = false;
 	//! Carries the bytes; used with request_mutex held.
 	unique_ptr<QuackTransport> transport;
 };
