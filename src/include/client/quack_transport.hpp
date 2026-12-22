@@ -31,7 +31,7 @@ struct QuackTransportRequest {
 };
 
 //! How the bytes of a request reach the server. A transport knows HTTP and nothing about Quack messages:
-//! encoding, decoding, the Quack log and the locking are QuackClient's.
+//! encoding, decoding and the Quack log are QuackClient's.
 class QuackTransport {
 public:
 	//! The media type of a serialized Quack message. Every request carries it as its Content-Type.
@@ -40,8 +40,8 @@ public:
 public:
 	virtual ~QuackTransport() = default;
 
-	//! POST the bytes to the endpoint and return the response body. Throws on failure. Not thread-safe:
-	//! QuackClient sends one request at a time.
+	//! POST the bytes to the endpoint and return the response body. Throws on failure. Not thread-safe,
+	//! like the QuackClient it belongs to.
 	virtual string Post(const QuackTransportRequest &request) = 0;
 };
 

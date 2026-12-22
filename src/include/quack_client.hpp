@@ -30,6 +30,9 @@ struct QuackEncodedRequest {
 
 //! Sends Quack messages to one endpoint and returns the responses. How the bytes travel is the transport's
 //! business (see QuackTransport); everything else about a request happens here, once.
+//!
+//! Not thread-safe: a client has one user at a time. That is whoever leased it, the heartbeat thread for its own
+//! client, or the connection for a client in the pool, which it uses with its lock held or in its destructor.
 class QuackClient {
 public:
 	//! How long a request waits for the server depends on what it asks for, see ResponseTimeout in
@@ -101,8 +104,8 @@ private:
 	                                         unique_ptr<QuackMessage> request_message);
 	unique_ptr<QuackMessage> RequestInternal(const QuackEncodedRequest &request);
 	//! Every request goes through here: send its bytes, decode the response, log the two. `message` is what the
-	//! bytes say. Assumes request_mutex is held.
-	unique_ptr<QuackMessage> SendLocked(const QuackMessage &message, const_data_ptr_t data, idx_t size);
+	//! bytes say.
+	unique_ptr<QuackMessage> Send(const QuackMessage &message, const_data_ptr_t data, idx_t size);
 
 	template <class TARGET>
 	unique_ptr<TARGET> ExpectResponse(unique_ptr<QuackMessage> response) {
@@ -120,7 +123,6 @@ private:
 	void LogRequest(const QuackMessage &request, const QuackMessage &response, int64_t duration_ms);
 
 private:
-	mutex request_mutex;
 	MemoryStream write_stream;
 	DatabaseInstance &db;
 	QuackClientEndpoint endpoint;
@@ -128,7 +130,7 @@ private:
 	shared_ptr<Logger> request_logger;
 	//! See SetOwnerConnection
 	optional_ptr<const QuackClientConnection> owner_connection;
-	//! Carries the bytes; used with request_mutex held.
+	//! Carries the bytes.
 	unique_ptr<QuackTransport> transport;
 };
 

@@ -102,7 +102,7 @@ static idx_t ResponseTimeout(MessageType request_type) {
 	}
 }
 
-unique_ptr<QuackMessage> QuackClient::SendLocked(const QuackMessage &message, const_data_ptr_t data, idx_t size) {
+unique_ptr<QuackMessage> QuackClient::Send(const QuackMessage &message, const_data_ptr_t data, idx_t size) {
 	auto start_time = QuackNowMillis();
 	auto response_body = transport->Post({data, size, request_logger, ResponseTimeout(message.Type())});
 	auto duration_ms = QuackNowMillis() - start_time;
@@ -116,15 +116,13 @@ unique_ptr<QuackMessage> QuackClient::SendLocked(const QuackMessage &message, co
 unique_ptr<QuackMessage> QuackClient::RequestInternal(optional_ptr<ClientContext> context,
                                                       unique_ptr<QuackMessage> request_message) {
 	D_ASSERT(request_message);
-	lock_guard<mutex> guard(request_mutex);
 	EncodeRequest(context, *request_message, write_stream);
-	return SendLocked(*request_message, write_stream.GetData(), write_stream.GetPosition());
+	return Send(*request_message, write_stream.GetData(), write_stream.GetPosition());
 }
 
 unique_ptr<QuackMessage> QuackClient::RequestInternal(const QuackEncodedRequest &request) {
 	D_ASSERT(request.message && request.payload);
-	lock_guard<mutex> guard(request_mutex);
-	return SendLocked(*request.message, request.payload->GetData() + request.body_start, request.body_size);
+	return Send(*request.message, request.payload->GetData() + request.body_start, request.body_size);
 }
 
 unique_ptr<QuackClient> QuackClient::Create(ClientContext &context, const QuackClientEndpoint &endpoint) {
