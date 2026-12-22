@@ -39,11 +39,13 @@ public:
 public:
 	//! Resolve the read-ahead depth from the quack_fetch_read_ahead setting (0 = async thread count).
 	static idx_t GetReadAheadDepth(ClientContext &context);
+	//! Start prefetch only after construction, so failures can drain through the destructor.
+	void Start();
 
 	//! Pop this thread's claimed batch, claiming a fresh index when `claim` is empty; the claim
 	//! survives BLOCKED yields. Yields via input.async_result when supported, else waits inline.
-	QuackFetchResult GetBatch(ClientContext &context, TableFunctionInput &input, optional_idx &claim,
-	                          idx_t &batch_index, vector<unique_ptr<DataChunk>> &chunks);
+	QuackFetchResult GetBatch(TableFunctionInput &input, optional_idx &claim, idx_t &batch_index,
+	                          vector<unique_ptr<DataChunk>> &chunks);
 
 	//! Stop topping up and drain all in-flight fetches; errors were already surfaced through the buffer.
 	void StopAndDrain();
@@ -51,9 +53,9 @@ public:
 private:
 	//! Register fetch tasks until the batches in flight and in the buffer reach `depth`. Each task
 	//! names its batch and holds its own payload, so a transport retry asks for the SAME batch.
-	void TopUp(ClientContext &context);
+	void TopUp();
 	//! Account one popped batch and refill the pipeline.
-	void BatchConsumed(ClientContext &context);
+	void BatchConsumed();
 	void RecordReceived(idx_t index);
 	//! The highest index for which all of 1..ack arrived. The server can drop the batches below it.
 	idx_t CurrentAck();
@@ -63,6 +65,8 @@ private:
 	void FinishTask(unique_ptr<QuackClientWrapper> client, bool pushed_batch);
 
 private:
+	//! Borrowed until StopAndDrain joins every fetch, before the caller finishes its query.
+	ClientContext &context;
 	unique_ptr<ManagedAsyncTaskQueue> queue;
 	shared_ptr<QuackFetchBuffer> buffer;
 	hugeint_t query_uuid;
