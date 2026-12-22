@@ -127,7 +127,7 @@ unique_ptr<QuackMessage> QuackClient::RequestInternal(const QuackEncodedRequest 
 	return SendLocked(*request.message, request.payload->GetData() + request.body_start, request.body_size);
 }
 
-unique_ptr<QuackClient> QuackClient::GetClient(ClientContext &context, const QuackClientEndpoint &endpoint) {
+unique_ptr<QuackClient> QuackClient::Create(ClientContext &context, const QuackClientEndpoint &endpoint) {
 	auto &db = *context.db;
 	if (!endpoint.SslFingerprint().empty()) {
 		// pinned: our own TLS client, nothing from httpfs is involved
@@ -237,7 +237,7 @@ shared_ptr<QuackClientConnection> QuackClient::ConnectToServer(ClientContext &co
 	}
 
 	// open a HTTP client to the server
-	auto client = QuackClient::GetClient(context, endpoint);
+	auto client = QuackClient::Create(context, endpoint);
 	// it is not checked out from a connection yet, which is what sets the logger otherwise
 	client->SetRequestLogger(context.GetContext().GetLoggerPtr());
 
@@ -257,7 +257,7 @@ shared_ptr<QuackClientConnection> QuackClient::ConnectToServer(ClientContext &co
 	// clients than ever POST concurrently, and each cached client pins a server connection slot.
 	idx_t pool_size = MaxValue<idx_t>(1, (idx_t)TaskScheduler::GetScheduler(context).NumberOfAsyncThreads());
 	// made here, for the context that connects: the thread that sends the heartbeats has none
-	auto heartbeat_client = QuackClient::GetClient(context, endpoint);
+	auto heartbeat_client = QuackClient::Create(context, endpoint);
 	auto connection =
 	    make_shared_ptr<QuackClientConnection>(std::move(client), std::move(heartbeat_client), endpoint,
 	                                           std::move(connection_id), accepted_heartbeat_timeout_seconds, pool_size);
@@ -275,13 +275,13 @@ unique_ptr<QuackClient> QuackClientConnection::TakeClient(ClientContext &context
 		}
 	}
 	if (!result) {
-		result = QuackClient::GetClient(context, endpoint);
+		result = QuackClient::Create(context, endpoint);
 	}
 	result->SetRequestLogger(context.GetContext().GetLoggerPtr());
 	return result;
 }
 
-unique_ptr<QuackClientWrapper> QuackClientConnection::GetClient(ClientContext &context) const {
+QuackClientWrapper QuackClientConnection::Checkout(ClientContext &context) const {
 	if (server_invalidated) {
 		throw InvalidInputException(
 		    "The Quack server at %s invalidated its database, so this attached database is gone with it. The "
@@ -297,8 +297,7 @@ unique_ptr<QuackClientWrapper> QuackClientConnection::GetClient(ClientContext &c
 			                            endpoint.Address().ToString());
 		}
 	}
-	auto result = TakeClient(context);
-	return make_uniq<QuackClientWrapper>(std::move(result), shared_from_this());
+	return QuackClientWrapper(TakeClient(context), shared_from_this());
 }
 
 void QuackClient::ThrowUnexpectedResponse(const QuackMessage &response, MessageType expected) {
@@ -339,12 +338,11 @@ QuackClientWrapper::QuackClientWrapper(unique_ptr<QuackClient> client_p,
 }
 
 QuackClientWrapper::~QuackClientWrapper() {
+	if (!client) {
+		return;
+	}
 	client->SetOwnerConnection(nullptr);
 	client_connection->StoreClient(std::move(client));
-}
-
-QuackClient &QuackClientWrapper::GetClient() {
-	return *client;
 }
 
 } // namespace duckdb

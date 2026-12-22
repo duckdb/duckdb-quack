@@ -13,7 +13,7 @@
 namespace duckdb {
 class QuackClientConnection;
 class QuackTransport;
-struct QuackClientWrapper;
+class QuackClientWrapper;
 
 //! The active query's id, for log correlation. Invalid when no query runs (e.g. transaction start).
 optional_idx QuackActiveClientQueryId(ClientContext &context);
@@ -80,7 +80,7 @@ public:
 
 	//! A client for the endpoint. The settings of the context that decide how it reaches the endpoint are read
 	//! here, so call this on the thread of that context. It connects on its first request.
-	static unique_ptr<QuackClient> GetClient(ClientContext &context, const QuackClientEndpoint &endpoint);
+	static unique_ptr<QuackClient> Create(ClientContext &context, const QuackClientEndpoint &endpoint);
 
 	//! Connects to a resolved endpoint; see QuackClientEndpoint::Resolve for where it and the token come from.
 	static shared_ptr<QuackClientConnection> ConnectToServer(ClientContext &context,
@@ -153,9 +153,9 @@ public:
 		return heartbeat_timeout_seconds;
 	}
 
-	//! Get a client (either a cached one, or open a new one if required).
+	//! Check out a client: a cached one, or a new one if there is none. It goes back when the result is destroyed.
 	//! Throws once the server has told us its database is gone - see MarkServerInvalidated.
-	unique_ptr<QuackClientWrapper> GetClient(ClientContext &context) const;
+	QuackClientWrapper Checkout(ClientContext &context) const;
 	//! Return a client back to the cache
 	void StoreClient(unique_ptr<QuackClient> client_p) const;
 
@@ -191,11 +191,28 @@ private:
 	QuackPeriodicWorker heartbeat;
 };
 
-struct QuackClientWrapper {
+//! A client that is checked out from a connection. It goes back when this is destroyed.
+class QuackClientWrapper {
+public:
+	//! Holds no client, like one that is moved from.
+	QuackClientWrapper() = default;
 	QuackClientWrapper(unique_ptr<QuackClient> client, shared_ptr<const QuackClientConnection> client_connection);
 	~QuackClientWrapper();
+	QuackClientWrapper(QuackClientWrapper &&other) noexcept = default;
+	QuackClientWrapper &operator=(QuackClientWrapper &&other) noexcept {
+		// what this one held goes back when `other` is destroyed
+		std::swap(client, other.client);
+		std::swap(client_connection, other.client_connection);
+		return *this;
+	}
 
-	QuackClient &GetClient();
+	explicit operator bool() const {
+		return client != nullptr;
+	}
+	QuackClient *operator->() const {
+		D_ASSERT(client);
+		return client.get();
+	}
 
 private:
 	unique_ptr<QuackClient> client;

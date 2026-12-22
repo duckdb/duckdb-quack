@@ -19,9 +19,8 @@ namespace duckdb {
 // Sends one serialized payload on an async-pool thread, and reads the answer.
 class QuackSendDataTask : public AsyncTask {
 public:
-	QuackSendDataTask(unique_ptr<QuackClientWrapper> client_wrapper_p, QuackEncodedRequest request_p,
-	                  idx_t debug_delay_ms_p)
-	    : client_wrapper(std::move(client_wrapper_p)), request(std::move(request_p)), debug_delay_ms(debug_delay_ms_p) {
+	QuackSendDataTask(QuackClientWrapper client_p, QuackEncodedRequest request_p, idx_t debug_delay_ms_p)
+	    : client(std::move(client_p)), request(std::move(request_p)), debug_delay_ms(debug_delay_ms_p) {
 	}
 
 	void Execute() override {
@@ -32,11 +31,11 @@ public:
 		}
 		// This thread must not touch ClientContext.
 		// The request holds its batch index, so a retry sends the same batch again.
-		client_wrapper->GetClient().Request<SendDataResponseMessage>(request);
+		client->Request<SendDataResponseMessage>(request);
 	}
 
 private:
-	unique_ptr<QuackClientWrapper> client_wrapper;
+	QuackClientWrapper client;
 	QuackEncodedRequest request;
 	idx_t debug_delay_ms;
 };
@@ -134,9 +133,9 @@ public:
 		try {
 			if (auto live = context.lock()) {
 				auto &quack_catalog = table.catalog.Cast<QuackCatalog>();
-				auto client_wrapper = quack_catalog.GetClientConnection()->GetClient(*live);
+				auto client = quack_catalog.GetClientConnection()->Checkout(*live);
 				auto cancel = make_uniq<CancelRequestMessage>(quack_catalog.GetConnectionId(), query_uuid);
-				client_wrapper->GetClient().Request<SuccessResponse>(*live, std::move(cancel));
+				client->Request<SuccessResponse>(*live, std::move(cancel));
 			}
 		} catch (...) { // NOLINT: best effort
 		}
@@ -172,13 +171,12 @@ public:
 		auto body_size = request.body_size;
 		if (debug_duplicate_sends) {
 			// DEBUG SETTING: send the same batch twice, to imitate a retry. The receiver must drop one.
-			queue->Register(make_uniq<QuackSendDataTask>(connection->GetClient(context), request, debug_delay_ms),
+			queue->Register(make_uniq<QuackSendDataTask>(connection->Checkout(context), request, debug_delay_ms),
 			                body_size);
 		}
 		// Moved, so that the payload is freed when it is sent, also while this thread is held back below.
-		queue->Register(
-		    make_uniq<QuackSendDataTask>(connection->GetClient(context), std::move(request), debug_delay_ms),
-		    body_size);
+		queue->Register(make_uniq<QuackSendDataTask>(connection->Checkout(context), std::move(request), debug_delay_ms),
+		                body_size);
 		queue->ApplyBackpressure();
 		return true;
 	}
@@ -189,19 +187,18 @@ public:
 		queue.reset();
 
 		auto &quack_catalog = table.catalog.Cast<QuackCatalog>();
-		auto client_wrapper = quack_catalog.GetClientConnection()->GetClient(context);
-		auto &client = client_wrapper->GetClient();
+		auto client = quack_catalog.GetClientConnection()->Checkout(context);
 
 		// The terminal message is an ordinary SEND_DATA with no chunks. It closes the stream against the
 		// batch count, so a lost batch fails the statement.
 		auto terminal = make_uniq<SendDataRequestMessage>(quack_catalog.GetConnectionId(), stream_id);
 		terminal->SetTotalBatches(total_batches);
-		client.Request<SendDataResponseMessage>(context, std::move(terminal));
+		client->Request<SendDataResponseMessage>(context, std::move(terminal));
 
 		// The statement's result is one row: the rows it changed. Fetch it like any result, so a
 		// failure after the last batch surfaces here too.
 		auto fetch = make_uniq<FetchRequestMessage>(quack_catalog.GetConnectionId(), query_uuid, 1, 1);
-		auto response = client.Request<FetchResponseMessage>(context, std::move(fetch));
+		auto response = client->Request<FetchResponseMessage>(context, std::move(fetch));
 		for (auto &chunk : response->MutableResults()) {
 			if (chunk->size() > 0 && chunk->ColumnCount() > 0) {
 				return optional_idx(NumericCast<idx_t>(chunk->GetValue(0, 0).GetValue<int64_t>()));

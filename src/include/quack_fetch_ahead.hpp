@@ -58,9 +58,9 @@ private:
 	//! The highest index for which all of 1..ack arrived. The server can drop the batches below it.
 	idx_t CurrentAck();
 	//! Return a checked-out client to the idle stack.
-	void ReturnClient(unique_ptr<QuackClientWrapper> client);
+	void ReturnClient(QuackClientWrapper client);
 	//! Task epilogue: recycle the client, settle counters, finish the buffer after the last fetch.
-	void FinishTask(unique_ptr<QuackClientWrapper> client, bool pushed_batch);
+	void FinishTask(QuackClientWrapper client, bool pushed_batch);
 
 private:
 	unique_ptr<ManagedAsyncTaskQueue> queue;
@@ -72,7 +72,7 @@ private:
 	idx_t debug_delay_ms = 0;
 
 	mutex client_lock;
-	vector<unique_ptr<QuackClientWrapper>> idle_clients;
+	vector<QuackClientWrapper> idle_clients;
 
 	//! In-flight fetches + buffered batches not yet popped; bounded by depth.
 	atomic<idx_t> outstanding {0};

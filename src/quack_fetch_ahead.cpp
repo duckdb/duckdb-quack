@@ -20,9 +20,9 @@ namespace duckdb {
 // TODO: possibly converge with core's ScanReadAhead abstraction.
 class QuackFetchDataTask : public AsyncTask {
 public:
-	QuackFetchDataTask(QuackFetcher &fetcher_p, unique_ptr<QuackClientWrapper> client_wrapper_p, idx_t request_index_p,
+	QuackFetchDataTask(QuackFetcher &fetcher_p, QuackClientWrapper client_p, idx_t request_index_p,
 	                   QuackEncodedRequest request_p)
-	    : fetcher(fetcher_p), client_wrapper(std::move(client_wrapper_p)), request_index(request_index_p),
+	    : fetcher(fetcher_p), client(std::move(client_p)), request_index(request_index_p),
 	      request(std::move(request_p)) {
 	}
 
@@ -32,11 +32,11 @@ public:
 			ExecuteInternal();
 		} catch (std::exception &ex) {
 			fetcher.buffer->SetError(ErrorData(ex));
-			fetcher.FinishTask(std::move(client_wrapper), false);
+			fetcher.FinishTask(std::move(client), false);
 			throw;
 		} catch (...) {
 			fetcher.buffer->SetError(ErrorData("Unknown error in quack fetch task"));
-			fetcher.FinishTask(std::move(client_wrapper), false);
+			fetcher.FinishTask(std::move(client), false);
 			throw;
 		}
 	}
@@ -45,10 +45,10 @@ private:
 	void ExecuteInternal() {
 		// Called off the execution thread: must not touch ClientContext.
 		// The request names its batch index, so an HTTP retry asks for the SAME batch again.
-		auto response = client_wrapper->GetClient().Request<FetchResponseMessage>(request);
+		auto response = client->Request<FetchResponseMessage>(request);
 		auto chunks = std::move(response->MutableResults());
 		// Recycle the client before publishing: a TopUp triggered by this batch needs an idle client.
-		fetcher.ReturnClient(std::move(client_wrapper));
+		fetcher.ReturnClient(std::move(client));
 		if (fetcher.debug_delay_ms > 0) {
 			// DEBUG SETTING: randomize publish order to stress ordered batch delivery
 			RandomEngine random;
@@ -75,12 +75,12 @@ private:
 			fetcher.RecordReceived(request_index);
 			pushed = true;
 		}
-		fetcher.FinishTask(nullptr, pushed);
+		fetcher.FinishTask(QuackClientWrapper(), pushed);
 	}
 
 private:
 	QuackFetcher &fetcher;
-	unique_ptr<QuackClientWrapper> client_wrapper;
+	QuackClientWrapper client;
 	idx_t request_index;
 	//! The encoded request. It holds the index and the ack, and it does not change on a retry.
 	QuackEncodedRequest request;
@@ -120,7 +120,7 @@ QuackFetcher::QuackFetcher(ClientContext &context, QuackClientConnection &connec
 	connection_id = connection.ConnectionId();
 
 	for (idx_t i = 0; i < depth; i++) {
-		idle_clients.push_back(connection.GetClient(context));
+		idle_clients.push_back(connection.Checkout(context));
 	}
 	TopUp(context);
 }
@@ -179,7 +179,7 @@ void QuackFetcher::TopUp(ClientContext &context) {
 		if (!outstanding.compare_exchange_weak(current, current + 1)) {
 			continue;
 		}
-		unique_ptr<QuackClientWrapper> client;
+		QuackClientWrapper client;
 		{
 			lock_guard<mutex> guard(client_lock);
 			if (idle_clients.empty()) {
@@ -217,12 +217,12 @@ idx_t QuackFetcher::CurrentAck() {
 	return acked.ContiguousMax();
 }
 
-void QuackFetcher::ReturnClient(unique_ptr<QuackClientWrapper> client) {
+void QuackFetcher::ReturnClient(QuackClientWrapper client) {
 	lock_guard<mutex> guard(client_lock);
 	idle_clients.push_back(std::move(client));
 }
 
-void QuackFetcher::FinishTask(unique_ptr<QuackClientWrapper> client, bool pushed_batch) {
+void QuackFetcher::FinishTask(QuackClientWrapper client, bool pushed_batch) {
 	if (client) {
 		ReturnClient(std::move(client));
 	}
