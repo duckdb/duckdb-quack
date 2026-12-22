@@ -158,30 +158,25 @@ public:
 	const QuackClientEndpoint &Endpoint() const {
 		return endpoint;
 	}
-	idx_t HeartbeatTimeoutSeconds() const {
-		return heartbeat_timeout_seconds;
-	}
 
 	//! Check out a client: a cached one, or a new one if there is none. It goes back when the result is destroyed.
 	//! Until then its requests log under the query of `context`.
 	//! Throws once the server has told us its database is gone - see MarkServerInvalidated.
 	QuackLeasedClient Checkout(ClientContext &context) const;
-	//! Put a client in the cache, or drop it when the cache is full.
-	void StoreClient(unique_ptr<QuackClient> client_p) const;
 
 	//! The server's database is invalidated, so this connection is a dead end - fail fast on it. Reconnecting
 	//! would be worse than useless: an invalidated server cannot run its authentication query either, so it
 	//! rejects every reconnect with a misleading "Authentication failed".
 	void MarkServerInvalidated() const;
-	bool ServerInvalidated() const {
-		return server_invalidated;
-	}
 
 private:
 	friend class QuackClient;
+	friend struct ReturnLeasedClient;
 
 	void StartHeartbeat();
 	void SendHeartbeat();
+	//! Put a client in the cache, or drop it when the cache is full.
+	void StoreClient(unique_ptr<QuackClient> client_p) const;
 
 	QuackClientEndpoint endpoint;
 	string connection_id;

@@ -148,9 +148,7 @@ QuackClientConnection::QuackClientConnection(unique_ptr<QuackClient> client_p,
     : endpoint(std::move(endpoint_p)), connection_id(std::move(connection_id_p)),
       heartbeat_timeout_seconds(heartbeat_timeout_seconds_p), max_connections_cached(max_connections_cached_p),
       heartbeat_client(std::move(heartbeat_client_p)) {
-	if (client_p) {
-		StoreClient(std::move(client_p));
-	}
+	StoreClient(std::move(client_p));
 }
 
 QuackClientConnection::~QuackClientConnection() {
