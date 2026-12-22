@@ -7,9 +7,8 @@
 
 namespace duckdb {
 
-QuackHttpUtilTransport::QuackHttpUtilTransport(DatabaseInstance &db_p, optional_ptr<ClientContext> context,
-                                               const QuackClientEndpoint &endpoint_p)
-    : db(db_p), endpoint(endpoint_p) {
+QuackHttpUtilTransport::QuackHttpUtilTransport(ClientContext &context, const QuackClientEndpoint &endpoint_p)
+    : db(*context.db), endpoint(endpoint_p) {
 	// first, so that an extra header of the same name does not replace it
 	headers.InsertIfAbsent("Content-Type", CONTENT_TYPE);
 	for (auto &header : endpoint.ExtraHttpHeaders()) {
@@ -17,9 +16,10 @@ QuackHttpUtilTransport::QuackHttpUtilTransport(DatabaseInstance &db_p, optional_
 	}
 	auto &http_util = HTTPUtil::Get(db);
 	auto request_url = endpoint.HttpEndpoint();
-	if (context && context->transaction.HasActiveTransaction()) {
-		http_params = http_util.InitializeParameters(*context, request_url);
+	if (context.transaction.HasActiveTransaction()) {
+		http_params = http_util.InitializeParameters(context, request_url);
 	} else {
+		// COMMIT and ROLLBACK are sent when the transaction is already gone, and looking up a secret needs one
 		http_params = http_util.InitializeParameters(db, request_url);
 	}
 	// Quack owns the retries and the timeout: the HTTP settings for them do not apply.

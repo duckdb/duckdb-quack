@@ -140,8 +140,8 @@ unique_ptr<QuackMessage> QuackClient::RequestInternal(optional_ptr<ClientContext
 	return response_message;
 }
 
-static unique_ptr<QuackClient> MakeClient(DatabaseInstance &db, optional_ptr<ClientContext> context,
-                                          const QuackClientEndpoint &endpoint) {
+unique_ptr<QuackClient> QuackClient::GetClient(ClientContext &context, const QuackClientEndpoint &endpoint) {
+	auto &db = *context.db;
 	if (!endpoint.SslFingerprint().empty()) {
 		// pinned: our own TLS client, nothing from httpfs is involved
 		return make_uniq<QuackClient>(db, endpoint, make_uniq<QuackPinnedTransport>(db, endpoint));
@@ -151,22 +151,16 @@ static unique_ptr<QuackClient> MakeClient(DatabaseInstance &db, optional_ptr<Cli
 		throw MissingExtensionException("The quack extension requires the httpfs extension to be loaded!");
 	}
 
-	return make_uniq<QuackClient>(db, endpoint, make_uniq<QuackHttpUtilTransport>(db, context, endpoint));
+	return make_uniq<QuackClient>(db, endpoint, make_uniq<QuackHttpUtilTransport>(context, endpoint));
 }
 
-unique_ptr<QuackClient> QuackClient::GetClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint) {
-	return MakeClient(db, nullptr, endpoint);
-}
-
-unique_ptr<QuackClient> QuackClient::GetClient(ClientContext &context, const QuackClientEndpoint &endpoint) {
-	return MakeClient(*context.db, context, endpoint);
-}
-
-QuackClientConnection::QuackClientConnection(DatabaseInstance &db_p, unique_ptr<QuackClient> client_p,
-                                             QuackClientEndpoint endpoint_p, string connection_id_p,
-                                             idx_t heartbeat_timeout_seconds_p, idx_t max_connections_cached_p)
-    : db(db_p), endpoint(std::move(endpoint_p)), connection_id(std::move(connection_id_p)),
-      heartbeat_timeout_seconds(heartbeat_timeout_seconds_p), max_connections_cached(max_connections_cached_p) {
+QuackClientConnection::QuackClientConnection(unique_ptr<QuackClient> client_p,
+                                             unique_ptr<QuackClient> heartbeat_client_p, QuackClientEndpoint endpoint_p,
+                                             string connection_id_p, idx_t heartbeat_timeout_seconds_p,
+                                             idx_t max_connections_cached_p)
+    : endpoint(std::move(endpoint_p)), connection_id(std::move(connection_id_p)),
+      heartbeat_timeout_seconds(heartbeat_timeout_seconds_p), max_connections_cached(max_connections_cached_p),
+      heartbeat_client(std::move(heartbeat_client_p)) {
 	if (client_p) {
 		StoreClient(std::move(client_p));
 	}
@@ -192,9 +186,7 @@ void QuackClientConnection::StartHeartbeat() {
 
 //! A failed attempt is not terminal: the worker swallows the throw and retries next interval.
 void QuackClientConnection::SendHeartbeat() {
-	auto client = TakeClient(nullptr);
-	client->Request<SuccessResponse>(nullptr, make_uniq<HeartbeatRequestMessage>(connection_id));
-	StoreClient(std::move(client));
+	heartbeat_client->Request<SuccessResponse>(nullptr, make_uniq<HeartbeatRequestMessage>(connection_id));
 }
 
 void QuackClient::ValidateClientId(const string &client_id) {
@@ -275,14 +267,16 @@ shared_ptr<QuackClientConnection> QuackClient::ConnectToServer(ClientContext &co
 	// Cache at most one client per async send slot: pending SEND_DATA tasks can check out far more
 	// clients than ever POST concurrently, and each cached client pins a server connection slot.
 	idx_t pool_size = MaxValue<idx_t>(1, (idx_t)TaskScheduler::GetScheduler(context).NumberOfAsyncThreads());
+	// made here, for the context that connects: the thread that sends the heartbeats has none
+	auto heartbeat_client = QuackClient::GetClient(context, endpoint);
 	auto connection =
-	    make_shared_ptr<QuackClientConnection>(*context.db, std::move(client), endpoint, std::move(connection_id),
-	                                           accepted_heartbeat_timeout_seconds, pool_size);
+	    make_shared_ptr<QuackClientConnection>(std::move(client), std::move(heartbeat_client), endpoint,
+	                                           std::move(connection_id), accepted_heartbeat_timeout_seconds, pool_size);
 	connection->StartHeartbeat();
 	return connection;
 }
 
-unique_ptr<QuackClient> QuackClientConnection::TakeClient(optional_ptr<ClientContext> context) const {
+unique_ptr<QuackClient> QuackClientConnection::TakeClient(ClientContext &context) const {
 	unique_ptr<QuackClient> result;
 	{
 		lock_guard<mutex> guard(lock);
@@ -292,10 +286,9 @@ unique_ptr<QuackClient> QuackClientConnection::TakeClient(optional_ptr<ClientCon
 		}
 	}
 	if (!result) {
-		// for the context that needs it, if there is one: see QuackClient::GetClient
-		result = context ? QuackClient::GetClient(*context, endpoint) : QuackClient::GetClient(db, endpoint);
+		result = QuackClient::GetClient(context, endpoint);
 	}
-	result->SetRequestLogger(context ? context->GetContext().GetLoggerPtr() : nullptr);
+	result->SetRequestLogger(context.GetContext().GetLoggerPtr());
 	return result;
 }
 

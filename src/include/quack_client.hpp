@@ -90,10 +90,8 @@ public:
 	//! (incl. an async send whose pool thread has no ClientContext) logs under the checking-out query.
 	void SetRequestLogger(shared_ptr<Logger> logger);
 
-	//! A client for the endpoint. The HTTP settings that decide how it reaches the endpoint are read here: those
-	//! of the context it is made for, or those of the database when it is made for none (a heartbeat). Call
-	//! this on the thread of that context.
-	static unique_ptr<QuackClient> GetClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint);
+	//! A client for the endpoint. The settings of the context that decide how it reaches the endpoint are read
+	//! here, so call this on the thread of that context. It connects on its first request.
 	static unique_ptr<QuackClient> GetClient(ClientContext &context, const QuackClientEndpoint &endpoint);
 
 	//! Connects to a resolved endpoint; see QuackClientEndpoint::Resolve for where it and the token come from.
@@ -134,8 +132,9 @@ private:
 
 class QuackClientConnection : public enable_shared_from_this<QuackClientConnection> {
 public:
-	QuackClientConnection(DatabaseInstance &db_p, unique_ptr<QuackClient> client_p, QuackClientEndpoint endpoint_p,
-	                      string connection_id_p, idx_t heartbeat_timeout_seconds_p, idx_t max_connections_cached = 1);
+	QuackClientConnection(unique_ptr<QuackClient> client_p, unique_ptr<QuackClient> heartbeat_client_p,
+	                      QuackClientEndpoint endpoint_p, string connection_id_p, idx_t heartbeat_timeout_seconds_p,
+	                      idx_t max_connections_cached_p);
 	~QuackClientConnection();
 
 	void CancelQuery(hugeint_t query_uuid);
@@ -170,9 +169,8 @@ private:
 
 	void StartHeartbeat();
 	void SendHeartbeat();
-	unique_ptr<QuackClient> TakeClient(optional_ptr<ClientContext> context) const;
+	unique_ptr<QuackClient> TakeClient(ClientContext &context) const;
 
-	DatabaseInstance &db;
 	QuackClientEndpoint endpoint;
 	string connection_id;
 	//! Lease timeout accepted by the server during the connection handshake.
@@ -184,6 +182,9 @@ private:
 	idx_t max_connections_cached;
 	mutable vector<unique_ptr<QuackClient>> cached_clients;
 
+	//! Only for the heartbeats, and only used on their thread. A heartbeat must get through while statements have
+	//! every pooled client checked out, and it must not take one from them.
+	unique_ptr<QuackClient> heartbeat_client;
 	QuackPeriodicWorker heartbeat;
 };
 

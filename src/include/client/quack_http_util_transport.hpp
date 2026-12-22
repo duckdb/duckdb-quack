@@ -21,11 +21,10 @@ class DatabaseInstance;
 //! pins a certificate.
 class QuackHttpUtilTransport : public QuackTransport {
 public:
-	//! `context` is the one this transport is made for, if any. What its HTTP settings and the HTTP secrets say
-	//! about reaching the endpoint (proxy, certificates, ...) is read here, once: the requests come later, and
-	//! from threads that have no context. Without a context the settings of the database apply.
-	QuackHttpUtilTransport(DatabaseInstance &db, optional_ptr<ClientContext> context,
-	                       const QuackClientEndpoint &endpoint_p);
+	//! `context` is the one this transport is made for. What its HTTP settings and the HTTP secrets say about
+	//! reaching the endpoint (proxy, certificates, ...) is read here, once: the requests come later, and from
+	//! threads that have no context. Without an active transaction the settings of the database apply.
+	QuackHttpUtilTransport(ClientContext &context, const QuackClientEndpoint &endpoint_p);
 	~QuackHttpUtilTransport() override;
 
 	string Post(const QuackTransportRequest &request) override;
