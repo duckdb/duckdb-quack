@@ -19,7 +19,7 @@ namespace duckdb {
 // Sends one serialized payload on an async-pool thread, and reads the answer.
 class QuackSendDataTask : public AsyncTask {
 public:
-	QuackSendDataTask(QuackClientWrapper client_p, QuackEncodedRequest request_p, idx_t debug_delay_ms_p)
+	QuackSendDataTask(QuackLeasedClient client_p, QuackEncodedRequest request_p, idx_t debug_delay_ms_p)
 	    : client(std::move(client_p)), request(std::move(request_p)), debug_delay_ms(debug_delay_ms_p) {
 	}
 
@@ -35,7 +35,7 @@ public:
 	}
 
 private:
-	QuackClientWrapper client;
+	QuackLeasedClient client;
 	QuackEncodedRequest request;
 	idx_t debug_delay_ms;
 };

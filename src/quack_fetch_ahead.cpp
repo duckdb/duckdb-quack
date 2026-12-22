@@ -20,7 +20,7 @@ namespace duckdb {
 // TODO: possibly converge with core's ScanReadAhead abstraction.
 class QuackFetchDataTask : public AsyncTask {
 public:
-	QuackFetchDataTask(QuackFetcher &fetcher_p, QuackClientWrapper client_p, idx_t request_index_p,
+	QuackFetchDataTask(QuackFetcher &fetcher_p, QuackLeasedClient client_p, idx_t request_index_p,
 	                   QuackEncodedRequest request_p)
 	    : fetcher(fetcher_p), client(std::move(client_p)), request_index(request_index_p),
 	      request(std::move(request_p)) {
@@ -75,12 +75,12 @@ private:
 			fetcher.RecordReceived(request_index);
 			pushed = true;
 		}
-		fetcher.FinishTask(QuackClientWrapper(), pushed);
+		fetcher.FinishTask(nullptr, pushed);
 	}
 
 private:
 	QuackFetcher &fetcher;
-	QuackClientWrapper client;
+	QuackLeasedClient client;
 	idx_t request_index;
 	//! The encoded request. It holds the index and the ack, and it does not change on a retry.
 	QuackEncodedRequest request;
@@ -179,7 +179,7 @@ void QuackFetcher::TopUp(ClientContext &context) {
 		if (!outstanding.compare_exchange_weak(current, current + 1)) {
 			continue;
 		}
-		QuackClientWrapper client;
+		QuackLeasedClient client;
 		{
 			lock_guard<mutex> guard(client_lock);
 			if (idle_clients.empty()) {
@@ -217,12 +217,12 @@ idx_t QuackFetcher::CurrentAck() {
 	return acked.ContiguousMax();
 }
 
-void QuackFetcher::ReturnClient(QuackClientWrapper client) {
+void QuackFetcher::ReturnClient(QuackLeasedClient client) {
 	lock_guard<mutex> guard(client_lock);
 	idle_clients.push_back(std::move(client));
 }
 
-void QuackFetcher::FinishTask(QuackClientWrapper client, bool pushed_batch) {
+void QuackFetcher::FinishTask(QuackLeasedClient client, bool pushed_batch) {
 	if (client) {
 		ReturnClient(std::move(client));
 	}

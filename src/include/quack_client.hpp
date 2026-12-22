@@ -13,7 +13,6 @@
 namespace duckdb {
 class QuackClientConnection;
 class QuackTransport;
-class QuackClientWrapper;
 
 //! The active query's id, for log correlation. Invalid when no query runs (e.g. transaction start).
 optional_idx QuackActiveClientQueryId(ClientContext &context);
@@ -67,8 +66,8 @@ public:
 	//! Encode a message now, to send it later with Request.
 	static QuackEncodedRequest Encode(ClientContext &context, unique_ptr<QuackMessage> message);
 
-	//! The connection this client is checked out from - set by QuackClientWrapper. Null for the initial connect
-	//! and for a one-shot quack_query.
+	//! The connection this client is checked out from, which is marked when the server says its database died.
+	//! Null when it is not checked out: the connection request, a heartbeat, the teardown.
 	void SetOwnerConnection(optional_ptr<const QuackClientConnection> owner_connection_p) {
 		owner_connection = owner_connection_p;
 	}
@@ -133,6 +132,16 @@ private:
 	unique_ptr<QuackTransport> transport;
 };
 
+//! Gives a leased client back to its connection, and keeps that connection alive until then.
+struct ReturnLeasedClient {
+	shared_ptr<const QuackClientConnection> connection;
+
+	void operator()(QuackClient *client) const;
+};
+
+//! A client that is checked out from a connection. Destroying it gives the client back.
+using QuackLeasedClient = unique_ptr<QuackClient, ReturnLeasedClient>;
+
 class QuackClientConnection : public enable_shared_from_this<QuackClientConnection> {
 public:
 	QuackClientConnection(unique_ptr<QuackClient> client_p, unique_ptr<QuackClient> heartbeat_client_p,
@@ -154,9 +163,10 @@ public:
 	}
 
 	//! Check out a client: a cached one, or a new one if there is none. It goes back when the result is destroyed.
+	//! Until then its requests log under the query of `context`.
 	//! Throws once the server has told us its database is gone - see MarkServerInvalidated.
-	QuackClientWrapper Checkout(ClientContext &context) const;
-	//! Return a client back to the cache
+	QuackLeasedClient Checkout(ClientContext &context) const;
+	//! Put a client in the cache, or drop it when the cache is full.
 	void StoreClient(unique_ptr<QuackClient> client_p) const;
 
 	//! The server's database is invalidated, so this connection is a dead end - fail fast on it. Reconnecting
@@ -172,7 +182,6 @@ private:
 
 	void StartHeartbeat();
 	void SendHeartbeat();
-	unique_ptr<QuackClient> TakeClient(ClientContext &context) const;
 
 	QuackClientEndpoint endpoint;
 	string connection_id;
@@ -189,34 +198,6 @@ private:
 	//! every pooled client checked out, and it must not take one from them.
 	unique_ptr<QuackClient> heartbeat_client;
 	QuackPeriodicWorker heartbeat;
-};
-
-//! A client that is checked out from a connection. It goes back when this is destroyed.
-class QuackClientWrapper {
-public:
-	//! Holds no client, like one that is moved from.
-	QuackClientWrapper() = default;
-	QuackClientWrapper(unique_ptr<QuackClient> client, shared_ptr<const QuackClientConnection> client_connection);
-	~QuackClientWrapper();
-	QuackClientWrapper(QuackClientWrapper &&other) noexcept = default;
-	QuackClientWrapper &operator=(QuackClientWrapper &&other) noexcept {
-		// what this one held goes back when `other` is destroyed
-		std::swap(client, other.client);
-		std::swap(client_connection, other.client_connection);
-		return *this;
-	}
-
-	explicit operator bool() const {
-		return client != nullptr;
-	}
-	QuackClient *operator->() const {
-		D_ASSERT(client);
-		return client.get();
-	}
-
-private:
-	unique_ptr<QuackClient> client;
-	shared_ptr<const QuackClientConnection> client_connection;
 };
 
 } // namespace duckdb
