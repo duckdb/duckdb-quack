@@ -47,21 +47,18 @@ optional_idx QuackActiveClientQueryId(ClientContext &context) {
 	return optional_idx(raw_query_id);
 }
 
-void QuackClient::EncodeRequest(optional_ptr<ClientContext> context, QuackMessage &message, MemoryStream &out) {
+QuackEncodedRequest QuackClient::Encode(optional_ptr<ClientContext> context, unique_ptr<QuackMessage> message) {
+	D_ASSERT(message);
 	if (context) {
 		// Inject client_query_id from the active query so client and server logs correlate.
 		auto client_query_id = QuackActiveClientQueryId(*context);
 		if (client_query_id.IsValid()) {
-			message.SetClientQueryId(client_query_id);
+			message->SetClientQueryId(client_query_id);
 		}
 	}
-	message.ToMemoryStream(out);
-}
-
-QuackEncodedRequest QuackClient::Encode(ClientContext &context, unique_ptr<QuackMessage> message) {
 	QuackEncodedRequest result;
 	result.payload = make_shared_ptr<MemoryStream>();
-	EncodeRequest(context, *message, *result.payload);
+	message->ToMemoryStream(*result.payload);
 	result.body_size = result.payload->GetPosition();
 	result.message = std::move(message);
 	return result;
@@ -102,27 +99,19 @@ static idx_t ResponseTimeout(MessageType request_type) {
 	}
 }
 
-unique_ptr<QuackMessage> QuackClient::Send(const QuackMessage &message, const_data_ptr_t data, idx_t size) {
+unique_ptr<QuackMessage> QuackClient::Send(const QuackEncodedRequest &request) {
+	D_ASSERT(request.message && request.payload);
+	auto &message = *request.message;
+	auto data = request.payload->GetData() + request.body_start;
+
 	auto start_time = QuackNowMillis();
-	auto response_body = transport->Post({data, size, request_logger, ResponseTimeout(message.Type())});
+	auto response_body = transport->Post({data, request.body_size, request_logger, ResponseTimeout(message.Type())});
 	auto duration_ms = QuackNowMillis() - start_time;
 
 	MemoryStream read_stream((data_ptr_t)response_body.data(), response_body.size());
 	auto response = QuackMessage::FromMemoryStream(read_stream);
 	LogRequest(message, *response, duration_ms);
 	return response;
-}
-
-unique_ptr<QuackMessage> QuackClient::RequestInternal(optional_ptr<ClientContext> context,
-                                                      unique_ptr<QuackMessage> request_message) {
-	D_ASSERT(request_message);
-	EncodeRequest(context, *request_message, write_stream);
-	return Send(*request_message, write_stream.GetData(), write_stream.GetPosition());
-}
-
-unique_ptr<QuackMessage> QuackClient::RequestInternal(const QuackEncodedRequest &request) {
-	D_ASSERT(request.message && request.payload);
-	return Send(*request.message, request.payload->GetData() + request.body_start, request.body_size);
 }
 
 unique_ptr<QuackClient> QuackClient::Create(ClientContext &context, const QuackClientEndpoint &endpoint) {

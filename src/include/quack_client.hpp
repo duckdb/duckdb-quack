@@ -57,17 +57,22 @@ public:
 
 	template <class TARGET>
 	unique_ptr<TARGET> Request(optional_ptr<ClientContext> context, unique_ptr<QuackMessage> request_message) {
-		return ExpectResponse<TARGET>(RequestInternal(context, std::move(request_message)));
+		return Request<TARGET>(Encode(context, std::move(request_message)));
 	}
 
 	//! The same for a request that is already encoded. Needs no context, so an ASYNC-pool thread can call it.
 	template <class TARGET>
 	unique_ptr<TARGET> Request(const QuackEncodedRequest &request) {
-		return ExpectResponse<TARGET>(RequestInternal(request));
+		auto response = Send(request);
+		if (response->Type() != TARGET::TYPE) {
+			ThrowUnexpectedResponse(*response, TARGET::TYPE);
+		}
+		return unique_ptr_cast<QuackMessage, TARGET>(std::move(response));
 	}
 
-	//! Encode a message now, to send it later with Request.
-	static QuackEncodedRequest Encode(ClientContext &context, unique_ptr<QuackMessage> message);
+	//! Encode a message now, to send it later with Request. It gets the client_query_id of the active query of
+	//! `context`, if there is one.
+	static QuackEncodedRequest Encode(optional_ptr<ClientContext> context, unique_ptr<QuackMessage> message);
 
 	//! The connection this client is checked out from, which is marked when the server says its database died.
 	//! Null when it is not checked out: the connection request, a heartbeat, the teardown.
@@ -100,30 +105,15 @@ public:
 	static void ValidateHeartbeatTimeout(idx_t heartbeat_timeout_seconds);
 
 private:
-	unique_ptr<QuackMessage> RequestInternal(optional_ptr<ClientContext> context,
-	                                         unique_ptr<QuackMessage> request_message);
-	unique_ptr<QuackMessage> RequestInternal(const QuackEncodedRequest &request);
-	//! Every request goes through here: send its bytes, decode the response, log the two. `message` is what the
-	//! bytes say.
-	unique_ptr<QuackMessage> Send(const QuackMessage &message, const_data_ptr_t data, idx_t size);
-
-	template <class TARGET>
-	unique_ptr<TARGET> ExpectResponse(unique_ptr<QuackMessage> response) {
-		if (response->Type() != TARGET::TYPE) {
-			ThrowUnexpectedResponse(*response, TARGET::TYPE);
-		}
-		return unique_ptr_cast<QuackMessage, TARGET>(std::move(response));
-	}
+	//! Every request goes through here: send its bytes, decode the response, log the two.
+	unique_ptr<QuackMessage> Send(const QuackEncodedRequest &request);
 	//! Throws the error the server answered with, or says that the response is of the wrong type.
 	[[noreturn]] void ThrowUnexpectedResponse(const QuackMessage &response, MessageType expected);
 
-	//! Serialize a message into `out`, with the client_query_id of the active query if there is one.
-	static void EncodeRequest(optional_ptr<ClientContext> context, QuackMessage &message, MemoryStream &out);
 	//! Write a request and its response to the Quack log, see SetRequestLogger.
 	void LogRequest(const QuackMessage &request, const QuackMessage &response, int64_t duration_ms);
 
 private:
-	MemoryStream write_stream;
 	DatabaseInstance &db;
 	QuackClientEndpoint endpoint;
 	//! See SetRequestLogger

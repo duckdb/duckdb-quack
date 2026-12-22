@@ -66,7 +66,7 @@ public:
 		if (64 + connection_id.size() + stream_id.size() > QUACK_PAYLOAD_HEADER_BYTES) {
 			throw InternalException("SEND_DATA header does not fit its reserved space");
 		}
-		// The same client_query_id that QuackClient::EncodeRequest adds, taken while a context exists.
+		// The same client_query_id that QuackClient::Encode adds, taken while a context exists.
 		client_query_id = QuackActiveClientQueryId(context);
 		writer = make_uniq<QuackChunkPayloadWriter>(size_hint);
 	}
