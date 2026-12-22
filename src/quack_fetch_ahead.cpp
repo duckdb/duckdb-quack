@@ -45,9 +45,9 @@ private:
 	void ExecuteInternal() {
 		auto &client = client_wrapper->GetClient();
 		auto start_time = QuackNowMillis();
-		// context=nullptr: called off the execution thread, must not touch ClientContext.
+		// Called off the execution thread: must not touch ClientContext.
 		// The payload names its batch index, so an HTTP retry asks for the SAME batch again.
-		auto response_body = client.PostRaw(nullptr, payload->GetData(), payload_size);
+		auto response_body = client.PostRaw(payload->GetData(), payload_size);
 		auto duration_ms = QuackNowMillis() - start_time;
 
 		auto response = QuackClient::DecodeResponse(response_body);

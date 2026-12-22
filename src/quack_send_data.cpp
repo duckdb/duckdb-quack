@@ -36,9 +36,9 @@ public:
 		}
 		auto &client = client_wrapper->GetClient();
 		auto start_time = QuackNowMillis();
-		// context=nullptr: this thread must not touch ClientContext.
+		// This thread must not touch ClientContext.
 		// The payload holds its batch index, so a retry sends the same batch again.
-		auto response_body = client.PostRaw(nullptr, payload->GetData() + body_start, body_size);
+		auto response_body = client.PostRaw(payload->GetData() + body_start, body_size);
 		auto duration_ms = QuackNowMillis() - start_time;
 
 		auto response = QuackClient::DecodeResponse(response_body);

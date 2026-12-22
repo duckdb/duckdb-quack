@@ -63,8 +63,8 @@ unique_ptr<QuackMessage> QuackClient::DecodeResponse(const string &response_body
 	return QuackMessage::FromMemoryStream(read_stream);
 }
 
-Logger &QuackClient::GetRequestLogger(optional_ptr<ClientContext> context) {
-	return context ? Logger::Get(*context) : Logger::Get(db);
+Logger &QuackClient::GetRequestLogger() {
+	return request_logger ? *request_logger : Logger::Get(db);
 }
 
 void QuackClient::SetRequestLogger(shared_ptr<Logger> logger) {
@@ -98,22 +98,15 @@ static idx_t ResponseTimeout(MessageType request_type) {
 	}
 }
 
-string QuackClient::PostRawLocked(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size,
-                                  idx_t timeout_seconds) {
+string QuackClient::PostRawLocked(const_data_ptr_t data, idx_t size, idx_t timeout_seconds) {
 	// Every request passes here, whatever the transport: what has to hold for all of them is decided here.
-	// A request logs under the query that has this client checked out. The connection request is sent before
-	// there is a checkout, so it logs under the context it is sent for.
-	auto logger = request_logger;
-	if (!logger && context) {
-		logger = context->GetContext().GetLoggerPtr();
-	}
-	QuackTransportRequest request {data, size, std::move(logger), timeout_seconds};
+	QuackTransportRequest request {data, size, request_logger, timeout_seconds};
 	return transport->Post(request);
 }
 
-string QuackClient::PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) {
+string QuackClient::PostRaw(const_data_ptr_t data, idx_t size) {
 	lock_guard<mutex> guard(request_mutex);
-	return PostRawLocked(context, data, size, REQUEST_TIMEOUT_SECONDS);
+	return PostRawLocked(data, size, REQUEST_TIMEOUT_SECONDS);
 }
 
 unique_ptr<QuackMessage> QuackClient::RequestInternal(optional_ptr<ClientContext> context,
@@ -124,8 +117,8 @@ unique_ptr<QuackMessage> QuackClient::RequestInternal(optional_ptr<ClientContext
 
 	auto start_time = QuackNowMillis();
 	EncodeRequest(context, *request_message, write_stream);
-	auto response_body = PostRawLocked(context, write_stream.GetData(), write_stream.GetPosition(),
-	                                   ResponseTimeout(request_message->Type()));
+	auto response_body =
+	    PostRawLocked(write_stream.GetData(), write_stream.GetPosition(), ResponseTimeout(request_message->Type()));
 	auto response_message = DecodeResponse(response_body);
 	auto duration_ms = QuackNowMillis() - start_time;
 
@@ -133,7 +126,7 @@ unique_ptr<QuackMessage> QuackClient::RequestInternal(optional_ptr<ClientContext
 	if (response_message->Type() == MessageType::ERROR_RESPONSE) {
 		error = response_message->Cast<ErrorResponse>().ErrorMessage();
 	}
-	LogRequest(GetRequestLogger(context), request_message->Type(), request_message->ConnectionId(),
+	LogRequest(GetRequestLogger(), request_message->Type(), request_message->ConnectionId(),
 	           request_message->ClientQueryId(), request_message->LoggableQuery(), duration_ms,
 	           response_message->Type(), error);
 
@@ -251,6 +244,8 @@ shared_ptr<QuackClientConnection> QuackClient::ConnectToServer(ClientContext &co
 
 	// open a HTTP client to the server
 	auto client = QuackClient::GetClient(context, endpoint);
+	// it is not checked out from a connection yet, which is what sets the logger otherwise
+	client->SetRequestLogger(context.GetContext().GetLoggerPtr());
 
 	// submit the connection request
 	auto connection_request_response = client->Request<ConnectionResponseMessage>(
