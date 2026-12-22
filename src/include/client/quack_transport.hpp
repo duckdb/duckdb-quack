@@ -8,14 +8,12 @@
 
 #pragma once
 
-#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/typedefs.hpp"
 
 namespace duckdb {
 
-class ClientContext;
 class Logger;
 
 //! One request as a transport sees it: bytes to send, and what the client knows about the call.
@@ -23,11 +21,8 @@ struct QuackTransportRequest {
 	//! The serialized request message.
 	const_data_ptr_t data;
 	idx_t size;
-	//! The context the request is sent for. Null off the execution thread and at teardown: the transport then
-	//! falls back to the database.
-	optional_ptr<ClientContext> context;
-	//! Where the transport logs this request, see QuackClient::SetRequestLogger. Null when no query has the
-	//! client checked out.
+	//! Where the transport logs this request: under the query it is sent for, see QuackClient::SetRequestLogger.
+	//! Null when it is sent for none (a heartbeat, the teardown).
 	shared_ptr<Logger> logger;
 	//! How long the transport waits for the peer whenever it sends or receives, in seconds. It bounds a
 	//! silence, not the request as a whole. QuackClient picks it by the type of the message. Opening a

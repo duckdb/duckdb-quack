@@ -101,7 +101,13 @@ static idx_t ResponseTimeout(MessageType request_type) {
 string QuackClient::PostRawLocked(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size,
                                   idx_t timeout_seconds) {
 	// Every request passes here, whatever the transport: what has to hold for all of them is decided here.
-	QuackTransportRequest request {data, size, context, request_logger, timeout_seconds};
+	// A request logs under the query that has this client checked out. The connection request is sent before
+	// there is a checkout, so it logs under the context it is sent for.
+	auto logger = request_logger;
+	if (!logger && context) {
+		logger = context->GetContext().GetLoggerPtr();
+	}
+	QuackTransportRequest request {data, size, std::move(logger), timeout_seconds};
 	return transport->Post(request);
 }
 
@@ -134,7 +140,8 @@ unique_ptr<QuackMessage> QuackClient::RequestInternal(optional_ptr<ClientContext
 	return response_message;
 }
 
-unique_ptr<QuackClient> QuackClient::GetClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint) {
+static unique_ptr<QuackClient> MakeClient(DatabaseInstance &db, optional_ptr<ClientContext> context,
+                                          const QuackClientEndpoint &endpoint) {
 	if (!endpoint.SslFingerprint().empty()) {
 		// pinned: our own TLS client, nothing from httpfs is involved
 		return make_uniq<QuackClient>(db, endpoint, make_uniq<QuackPinnedTransport>(db, endpoint));
@@ -144,11 +151,15 @@ unique_ptr<QuackClient> QuackClient::GetClient(DatabaseInstance &db, const Quack
 		throw MissingExtensionException("The quack extension requires the httpfs extension to be loaded!");
 	}
 
-	return make_uniq<QuackClient>(db, endpoint, make_uniq<QuackHttpUtilTransport>(db, endpoint));
+	return make_uniq<QuackClient>(db, endpoint, make_uniq<QuackHttpUtilTransport>(db, context, endpoint));
+}
+
+unique_ptr<QuackClient> QuackClient::GetClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint) {
+	return MakeClient(db, nullptr, endpoint);
 }
 
 unique_ptr<QuackClient> QuackClient::GetClient(ClientContext &context, const QuackClientEndpoint &endpoint) {
-	return GetClient(*context.db, endpoint);
+	return MakeClient(*context.db, context, endpoint);
 }
 
 QuackClientConnection::QuackClientConnection(DatabaseInstance &db_p, unique_ptr<QuackClient> client_p,
@@ -281,7 +292,8 @@ unique_ptr<QuackClient> QuackClientConnection::TakeClient(optional_ptr<ClientCon
 		}
 	}
 	if (!result) {
-		result = QuackClient::GetClient(db, endpoint);
+		// for the context that needs it, if there is one: see QuackClient::GetClient
+		result = context ? QuackClient::GetClient(*context, endpoint) : QuackClient::GetClient(db, endpoint);
 	}
 	result->SetRequestLogger(context ? context->GetContext().GetLoggerPtr() : nullptr);
 	return result;

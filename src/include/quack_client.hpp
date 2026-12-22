@@ -68,7 +68,7 @@ public:
 
 	//! POST already-serialized request bytes and return the raw response body, throwing on transport failure.
 	//! Lets an async sender serialize on a producer thread and perform the blocking POST from the ASYNC pool;
-	//! pass context=nullptr when called off the execution thread (parameters fall back to the database).
+	//! pass context=nullptr when called off the execution thread.
 	//! The bytes say nothing about the message, so this waits REQUEST_TIMEOUT_SECONDS: it is for the fetches
 	//! and the batches of data, which need that.
 	string PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size);
@@ -90,6 +90,9 @@ public:
 	//! (incl. an async send whose pool thread has no ClientContext) logs under the checking-out query.
 	void SetRequestLogger(shared_ptr<Logger> logger);
 
+	//! A client for the endpoint. The HTTP settings that decide how it reaches the endpoint are read here: those
+	//! of the context it is made for, or those of the database when it is made for none (a heartbeat). Call
+	//! this on the thread of that context.
 	static unique_ptr<QuackClient> GetClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint);
 	static unique_ptr<QuackClient> GetClient(ClientContext &context, const QuackClientEndpoint &endpoint);
 
@@ -112,8 +115,7 @@ private:
 	unique_ptr<QuackMessage> RequestInternal(optional_ptr<ClientContext> context,
 	                                         unique_ptr<QuackMessage> request_message);
 	//! POST bytes and wait `timeout_seconds` for the server, assuming request_mutex is already held.
-	string PostRawLocked(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size,
-	                     idx_t timeout_seconds);
+	string PostRawLocked(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size, idx_t timeout_seconds);
 	//! Resolve the logger for a request: the context (per-query) logger when available, else the db logger.
 	Logger &GetRequestLogger(optional_ptr<ClientContext> context);
 
