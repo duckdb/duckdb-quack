@@ -67,9 +67,6 @@ private:
 	shared_ptr<QuackFetchBuffer> buffer;
 	hugeint_t query_uuid;
 	string connection_id;
-	optional_idx client_query_id;
-	//! Context logger captured on the creating thread; pool threads have no ClientContext.
-	shared_ptr<Logger> logger;
 	idx_t depth;
 	//! DEBUG (quack_debug_fetch_delay_ms): max random delay before publishing a fetched batch.
 	idx_t debug_delay_ms = 0;

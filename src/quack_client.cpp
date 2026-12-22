@@ -58,28 +58,32 @@ void QuackClient::EncodeRequest(optional_ptr<ClientContext> context, QuackMessag
 	message.ToMemoryStream(out);
 }
 
-unique_ptr<QuackMessage> QuackClient::DecodeResponse(const string &response_body) {
-	MemoryStream read_stream((data_ptr_t)response_body.data(), response_body.size());
-	return QuackMessage::FromMemoryStream(read_stream);
-}
-
-Logger &QuackClient::GetRequestLogger() {
-	return request_logger ? *request_logger : Logger::Get(db);
+QuackEncodedRequest QuackClient::Encode(ClientContext &context, unique_ptr<QuackMessage> message) {
+	QuackEncodedRequest result;
+	result.payload = make_shared_ptr<MemoryStream>();
+	EncodeRequest(context, *message, *result.payload);
+	result.body_size = result.payload->GetPosition();
+	result.message = std::move(message);
+	return result;
 }
 
 void QuackClient::SetRequestLogger(shared_ptr<Logger> logger) {
 	request_logger = std::move(logger);
 }
 
-void QuackClient::LogRequest(Logger &logger, MessageType request_type, const string &connection_id,
-                             optional_idx client_query_id, const string &query, int64_t duration_ms,
-                             MessageType response_type, const string &error) {
+void QuackClient::LogRequest(const QuackMessage &request, const QuackMessage &response, int64_t duration_ms) {
+	auto &logger = request_logger ? *request_logger : Logger::Get(db);
 	if (!logger.ShouldLog(QuackLogType::NAME, QuackLogType::LEVEL)) {
 		return;
 	}
+	string error;
+	if (response.Type() == MessageType::ERROR_RESPONSE) {
+		error = response.Cast<ErrorResponse>().ErrorMessage();
+	}
 	// client_id_hash and client_address are server-side fields, so they are empty here.
-	auto msg = QuackLogType::ConstructLogMessage(request_type, connection_id, string(), client_query_id, query,
-	                                             endpoint.HttpUrl(), duration_ms, response_type, error, string());
+	auto msg = QuackLogType::ConstructLogMessage(request.Type(), request.ConnectionId(), string(),
+	                                             request.ClientQueryId(), request.LoggableQuery(), endpoint.HttpUrl(),
+	                                             duration_ms, response.Type(), error, string());
 	logger.WriteLog(QuackLogType::NAME, QuackLogType::LEVEL, msg);
 }
 
@@ -98,39 +102,29 @@ static idx_t ResponseTimeout(MessageType request_type) {
 	}
 }
 
-string QuackClient::PostRawLocked(const_data_ptr_t data, idx_t size, idx_t timeout_seconds) {
-	// Every request passes here, whatever the transport: what has to hold for all of them is decided here.
-	QuackTransportRequest request {data, size, request_logger, timeout_seconds};
-	return transport->Post(request);
-}
+unique_ptr<QuackMessage> QuackClient::SendLocked(const QuackMessage &message, const_data_ptr_t data, idx_t size) {
+	auto start_time = QuackNowMillis();
+	auto response_body = transport->Post({data, size, request_logger, ResponseTimeout(message.Type())});
+	auto duration_ms = QuackNowMillis() - start_time;
 
-string QuackClient::PostRaw(const_data_ptr_t data, idx_t size) {
-	lock_guard<mutex> guard(request_mutex);
-	return PostRawLocked(data, size, REQUEST_TIMEOUT_SECONDS);
+	MemoryStream read_stream((data_ptr_t)response_body.data(), response_body.size());
+	auto response = QuackMessage::FromMemoryStream(read_stream);
+	LogRequest(message, *response, duration_ms);
+	return response;
 }
 
 unique_ptr<QuackMessage> QuackClient::RequestInternal(optional_ptr<ClientContext> context,
                                                       unique_ptr<QuackMessage> request_message) {
 	D_ASSERT(request_message);
-
 	lock_guard<mutex> guard(request_mutex);
-
-	auto start_time = QuackNowMillis();
 	EncodeRequest(context, *request_message, write_stream);
-	auto response_body =
-	    PostRawLocked(write_stream.GetData(), write_stream.GetPosition(), ResponseTimeout(request_message->Type()));
-	auto response_message = DecodeResponse(response_body);
-	auto duration_ms = QuackNowMillis() - start_time;
+	return SendLocked(*request_message, write_stream.GetData(), write_stream.GetPosition());
+}
 
-	string error;
-	if (response_message->Type() == MessageType::ERROR_RESPONSE) {
-		error = response_message->Cast<ErrorResponse>().ErrorMessage();
-	}
-	LogRequest(GetRequestLogger(), request_message->Type(), request_message->ConnectionId(),
-	           request_message->ClientQueryId(), request_message->LoggableQuery(), duration_ms,
-	           response_message->Type(), error);
-
-	return response_message;
+unique_ptr<QuackMessage> QuackClient::RequestInternal(const QuackEncodedRequest &request) {
+	D_ASSERT(request.message && request.payload);
+	lock_guard<mutex> guard(request_mutex);
+	return SendLocked(*request.message, request.payload->GetData() + request.body_start, request.body_size);
 }
 
 unique_ptr<QuackClient> QuackClient::GetClient(ClientContext &context, const QuackClientEndpoint &endpoint) {
@@ -307,10 +301,17 @@ unique_ptr<QuackClientWrapper> QuackClientConnection::GetClient(ClientContext &c
 	return make_uniq<QuackClientWrapper>(std::move(result), shared_from_this());
 }
 
-void QuackClient::NoteError(const ErrorResponse &error_response) {
+void QuackClient::ThrowUnexpectedResponse(const QuackMessage &response, MessageType expected) {
+	if (response.Type() != MessageType::ERROR_RESPONSE) {
+		throw IOException("Expected %s message, got %s instead", MessageTypeToString(expected),
+		                  MessageTypeToString(response.Type()));
+	}
+	auto &error_response = response.Cast<ErrorResponse>();
 	if (error_response.MustInvalidate() && owner_connection) {
+		// the database of the server died, and this connection with it
 		owner_connection->MarkServerInvalidated();
 	}
+	error_response.Error().Throw();
 }
 
 void QuackClientConnection::MarkServerInvalidated() const {
@@ -333,7 +334,7 @@ QuackClientWrapper::QuackClientWrapper(unique_ptr<QuackClient> client_p,
                                        shared_ptr<const QuackClientConnection> client_connection_p)
     : client(std::move(client_p)), client_connection(std::move(client_connection_p)) {
 	// while checked out, the client knows which attachment it serves, so an error that kills the server can
-	// mark that attachment dead (see QuackClient::NoteError)
+	// mark that attachment dead (see QuackClient::ThrowUnexpectedResponse)
 	client->SetOwnerConnection(client_connection.get());
 }
 

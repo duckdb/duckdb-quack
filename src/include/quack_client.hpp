@@ -18,6 +18,17 @@ struct QuackClientWrapper;
 //! The active query's id, for log correlation. Invalid when no query runs (e.g. transaction start).
 optional_idx QuackActiveClientQueryId(ClientContext &context);
 
+//! A request that is serialized before it is sent: built on a thread that has a context, sent from one that has
+//! none. Nothing changes it after that, so sending it again sends the same bytes.
+struct QuackEncodedRequest {
+	//! What the bytes say. Its type decides the deadline, and it is what the Quack log shows. Not serialized again.
+	shared_ptr<const QuackMessage> message;
+	shared_ptr<MemoryStream> payload;
+	//! Where the request starts in the payload, and how long it is.
+	idx_t body_start = 0;
+	idx_t body_size = 0;
+};
+
 //! Sends Quack messages to one endpoint and returns the responses. How the bytes travel is the transport's
 //! business (see QuackTransport); everything else about a request happens here, once.
 class QuackClient {
@@ -44,46 +55,23 @@ public:
 
 	template <class TARGET>
 	unique_ptr<TARGET> Request(optional_ptr<ClientContext> context, unique_ptr<QuackMessage> request_message) {
-		auto response_message = RequestInternal(context, std::move(request_message));
-		if (response_message->Type() != TARGET::TYPE) {
-			if (response_message->Type() == MessageType::ERROR_RESPONSE) {
-				// if we get an error throw it immediately
-				NoteError(response_message->Cast<ErrorResponse>());
-				response_message->Cast<ErrorResponse>().Error().Throw();
-			}
-			throw IOException("Expected %s message, got %s instead", MessageTypeToString(TARGET::TYPE),
-			                  MessageTypeToString(response_message->Type()));
-		}
-		return unique_ptr_cast<QuackMessage, TARGET>(std::move(response_message));
+		return ExpectResponse<TARGET>(RequestInternal(context, std::move(request_message)));
 	}
 
-	//! Invalidate the owning connection if the error says the server's database died. Call before rethrowing.
-	void NoteError(const ErrorResponse &error_response);
+	//! The same for a request that is already encoded. Needs no context, so an ASYNC-pool thread can call it.
+	template <class TARGET>
+	unique_ptr<TARGET> Request(const QuackEncodedRequest &request) {
+		return ExpectResponse<TARGET>(RequestInternal(request));
+	}
+
+	//! Encode a message now, to send it later with Request.
+	static QuackEncodedRequest Encode(ClientContext &context, unique_ptr<QuackMessage> message);
 
 	//! The connection this client is checked out from - set by QuackClientWrapper. Null for the initial connect
 	//! and for a one-shot quack_query.
 	void SetOwnerConnection(optional_ptr<const QuackClientConnection> owner_connection_p) {
 		owner_connection = owner_connection_p;
 	}
-
-	//! POST already-serialized request bytes and return the raw response body, throwing on transport failure.
-	//! Lets an async sender serialize on a producer thread and perform the blocking POST from the ASYNC pool.
-	//! The bytes say nothing about the message, so this waits REQUEST_TIMEOUT_SECONDS: it is for the fetches
-	//! and the batches of data, which need that.
-	string PostRaw(const_data_ptr_t data, idx_t size);
-
-	//! Encode a request (inject client_query_id when a query is active, then serialize) into `out`.
-	//! Protocol-level and lock-free; the caller owns `out` and any locking around it.
-	static void EncodeRequest(optional_ptr<ClientContext> context, QuackMessage &message, MemoryStream &out);
-
-	//! Decode a response body (owned bytes) into a message. Protocol-level and lock-free.
-	static unique_ptr<QuackMessage> DecodeResponse(const string &response_body);
-
-	//! Emit a Quack request log entry through `logger`. Pass the query's context logger for per-query
-	//! attribution (connection/transaction/query id columns); the db logger only fits context-less
-	//! teardown. Safe from an async pool thread when handed a captured context logger.
-	void LogRequest(Logger &logger, MessageType request_type, const string &connection_id, optional_idx client_query_id,
-	                const string &query, int64_t duration_ms, MessageType response_type, const string &error);
 
 	//! The logger for the requests of this client: that of the query that has it checked out, so that a request
 	//! sent from a pool thread, which has no ClientContext, logs under that query too. Null when no query has it
@@ -112,10 +100,25 @@ public:
 private:
 	unique_ptr<QuackMessage> RequestInternal(optional_ptr<ClientContext> context,
 	                                         unique_ptr<QuackMessage> request_message);
-	//! POST bytes and wait `timeout_seconds` for the server, assuming request_mutex is already held.
-	string PostRawLocked(const_data_ptr_t data, idx_t size, idx_t timeout_seconds);
-	//! Where the Quack log of a request goes, see SetRequestLogger.
-	Logger &GetRequestLogger();
+	unique_ptr<QuackMessage> RequestInternal(const QuackEncodedRequest &request);
+	//! Every request goes through here: send its bytes, decode the response, log the two. `message` is what the
+	//! bytes say. Assumes request_mutex is held.
+	unique_ptr<QuackMessage> SendLocked(const QuackMessage &message, const_data_ptr_t data, idx_t size);
+
+	template <class TARGET>
+	unique_ptr<TARGET> ExpectResponse(unique_ptr<QuackMessage> response) {
+		if (response->Type() != TARGET::TYPE) {
+			ThrowUnexpectedResponse(*response, TARGET::TYPE);
+		}
+		return unique_ptr_cast<QuackMessage, TARGET>(std::move(response));
+	}
+	//! Throws the error the server answered with, or says that the response is of the wrong type.
+	[[noreturn]] void ThrowUnexpectedResponse(const QuackMessage &response, MessageType expected);
+
+	//! Serialize a message into `out`, with the client_query_id of the active query if there is one.
+	static void EncodeRequest(optional_ptr<ClientContext> context, QuackMessage &message, MemoryStream &out);
+	//! Write a request and its response to the Quack log, see SetRequestLogger.
+	void LogRequest(const QuackMessage &request, const QuackMessage &response, int64_t duration_ms);
 
 private:
 	mutex request_mutex;

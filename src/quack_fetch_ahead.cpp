@@ -21,9 +21,9 @@ namespace duckdb {
 class QuackFetchDataTask : public AsyncTask {
 public:
 	QuackFetchDataTask(QuackFetcher &fetcher_p, unique_ptr<QuackClientWrapper> client_wrapper_p, idx_t request_index_p,
-	                   unique_ptr<MemoryStream> payload_p, idx_t payload_size_p)
+	                   QuackEncodedRequest request_p)
 	    : fetcher(fetcher_p), client_wrapper(std::move(client_wrapper_p)), request_index(request_index_p),
-	      payload(std::move(payload_p)), payload_size(payload_size_p) {
+	      request(std::move(request_p)) {
 	}
 
 	void Execute() override {
@@ -43,32 +43,10 @@ public:
 
 private:
 	void ExecuteInternal() {
-		auto &client = client_wrapper->GetClient();
-		auto start_time = QuackNowMillis();
 		// Called off the execution thread: must not touch ClientContext.
-		// The payload names its batch index, so an HTTP retry asks for the SAME batch again.
-		auto response_body = client.PostRaw(payload->GetData(), payload_size);
-		auto duration_ms = QuackNowMillis() - start_time;
-
-		auto response = QuackClient::DecodeResponse(response_body);
-
-		string error;
-		if (response->Type() == MessageType::ERROR_RESPONSE) {
-			error = response->Cast<ErrorResponse>().ErrorMessage();
-		}
-		client.LogRequest(Logger::Get(fetcher.logger), MessageType::FETCH_REQUEST, fetcher.connection_id,
-		                  fetcher.client_query_id, string(), duration_ms, response->Type(), error);
-
-		if (response->Type() == MessageType::ERROR_RESPONSE) {
-			client.NoteError(response->Cast<ErrorResponse>());
-			response->Cast<ErrorResponse>().Error().Throw();
-		}
-		if (response->Type() != FetchResponseMessage::TYPE) {
-			throw IOException("Expected fetch_response, got %s instead", MessageTypeToString(response->Type()));
-		}
-
-		auto &fetch_response = response->Cast<FetchResponseMessage>();
-		auto chunks = std::move(fetch_response.MutableResults());
+		// The request names its batch index, so an HTTP retry asks for the SAME batch again.
+		auto response = client_wrapper->GetClient().Request<FetchResponseMessage>(request);
+		auto chunks = std::move(response->MutableResults());
 		// Recycle the client before publishing: a TopUp triggered by this batch needs an idle client.
 		fetcher.ReturnClient(std::move(client_wrapper));
 		if (fetcher.debug_delay_ms > 0) {
@@ -79,13 +57,13 @@ private:
 		bool pushed = false;
 		if (chunks.empty()) {
 			// terminal response: this index is above the stream's total
-			auto total = fetch_response.TotalBatches();
+			auto total = response->TotalBatches();
 			if (total.IsValid()) {
 				fetcher.expected_total = total.GetIndex();
 			}
 			fetcher.no_more_fetches = true;
 		} else {
-			auto batch_index = fetch_response.BatchIndex();
+			auto batch_index = response->BatchIndex();
 			if (!batch_index.IsValid()) {
 				throw IOException("fetch_response with data is missing its batch index");
 			}
@@ -105,8 +83,7 @@ private:
 	unique_ptr<QuackClientWrapper> client_wrapper;
 	idx_t request_index;
 	//! The encoded request. It holds the index and the ack, and it does not change on a retry.
-	unique_ptr<MemoryStream> payload;
-	idx_t payload_size;
+	QuackEncodedRequest request;
 };
 
 //===--------------------------------------------------------------------===//
@@ -141,9 +118,6 @@ QuackFetcher::QuackFetcher(ClientContext &context, QuackClientConnection &connec
 
 	this->query_uuid = query_uuid;
 	connection_id = connection.ConnectionId();
-	logger = context.GetContext().GetLoggerPtr();
-	// Read once: the async tasks read it together, and it belongs to this query.
-	client_query_id = QuackActiveClientQueryId(context);
 
 	for (idx_t i = 0; i < depth; i++) {
 		idle_clients.push_back(connection.GetClient(context));
@@ -220,12 +194,10 @@ void QuackFetcher::TopUp(ClientContext &context) {
 		// Counted before the claim: a terminal answer must not see in_flight reach 0 while this index is unsent.
 		++in_flight;
 		auto request_index = next_request++;
-		FetchRequestMessage fetch_msg(connection_id, query_uuid, request_index, CurrentAck());
-		auto request_payload = make_uniq<MemoryStream>();
-		QuackClient::EncodeRequest(context, fetch_msg, *request_payload);
-		auto request_size = request_payload->GetPosition();
-		queue->Register(make_uniq<QuackFetchDataTask>(*this, std::move(client), request_index,
-		                                              std::move(request_payload), request_size),
+		auto request = QuackClient::Encode(
+		    context, make_uniq<FetchRequestMessage>(connection_id, query_uuid, request_index, CurrentAck()));
+		auto request_size = request.body_size;
+		queue->Register(make_uniq<QuackFetchDataTask>(*this, std::move(client), request_index, std::move(request)),
 		                request_size);
 	}
 }
