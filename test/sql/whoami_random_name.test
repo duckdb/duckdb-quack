@@ -1,0 +1,110 @@
+# name: test/sql/whoami_random_name.test
+# description: whoami_random_name() and the generated default of whoami().name
+# group: [sql]
+
+# whoami() builds its meta column with json functions. Required before the setup, so the server database loads it.
+require json
+
+include test/template/quack_setup.test_template
+
+# --- whoami_random_name(): adjective-duck-xxxx, with xxxx four hex digits ---
+
+query I
+SELECT bool_and(regexp_full_match(whoami_random_name(), '[a-z]+-[a-z]+-[0-9a-f]{4}')) FROM range(10000);
+----
+true
+
+# volatile: every row draws its own name
+query I
+SELECT count(DISTINCT whoami_random_name()) > 1000 FROM range(10000);
+----
+true
+
+# every word is drawn, and every hex digit in every position of the suffix: 32 adjectives, 32 ducks, 16 digits
+query IIIIII
+SELECT count(DISTINCT parts[1]), count(DISTINCT parts[2]),
+       count(DISTINCT parts[3][1]), count(DISTINCT parts[3][2]),
+       count(DISTINCT parts[3][3]), count(DISTINCT parts[3][4])
+FROM (SELECT string_split(whoami_random_name(), '-') AS parts FROM range(100000));
+----
+32	32	16	16	16	16
+
+# --- whoami().name: one name for the node, whichever session asks and however it was set ---
+
+statement ok quack_db:client_con
+CREATE SECRET (TYPE quack, TOKEN 'asdf');
+
+statement ok quack_db:client_con
+ATTACH {server} AS qk;
+
+# generated at load: the session a server opens for a client sees the name the node sees
+statement ok quack_db:client_con
+SET VARIABLE generated_name = (SELECT name FROM whoami());
+
+query I quack_db:client_con
+SELECT regexp_full_match(getvariable('generated_name'), '[a-z]+-[a-z]+-[0-9a-f]{4}');
+----
+true
+
+query I quack_db:client_con
+SELECT name = getvariable('generated_name') FROM quack_query_by_name('qk', 'SELECT name FROM whoami()');
+----
+true
+
+# '' opts out, for every session
+statement ok quack_db:client_con
+SET whoami_name = '';
+
+query II quack_db:client_con
+SELECT (SELECT name FROM whoami()), (SELECT name FROM quack_query_by_name('qk', 'SELECT name FROM whoami()'));
+----
+NULL	NULL
+
+query I quack_db:quack_server_con
+SELECT name FROM whoami();
+----
+NULL
+
+# SET whoami_name = whoami_random_name() draws a new name
+statement ok quack_db:client_con
+SET whoami_name = whoami_random_name();
+
+query I quack_db:client_con
+SELECT regexp_full_match(name, '[a-z]+-[a-z]+-[0-9a-f]{4}') FROM whoami();
+----
+true
+
+query I quack_db:client_con
+SELECT (SELECT name FROM quack_query_by_name('qk', 'SELECT name FROM whoami()')) = (SELECT name FROM whoami());
+----
+true
+
+# quack_identify writes the same value SET does
+statement ok quack_db:quack_server_con
+CALL quack_identify(name => 'identified');
+
+query II quack_db:client_con
+SELECT (SELECT name FROM whoami()), (SELECT name FROM quack_query_by_name('qk', 'SELECT name FROM whoami()'));
+----
+identified	identified
+
+# a client in another instance reads the server's name, and keeps its own
+query I
+SELECT name FROM quack_query({server}, 'SELECT name FROM whoami()', token='asdf');
+----
+identified
+
+query I
+SELECT regexp_full_match(name, '[a-z]+-[a-z]+-[0-9a-f]{4}') FROM whoami();
+----
+true
+
+# RESET returns to the name generated at load, it does not draw a new one
+statement ok quack_db:client_con
+RESET whoami_name;
+
+query II quack_db:client_con
+SELECT (SELECT name = getvariable('generated_name') FROM whoami()),
+       (SELECT name = getvariable('generated_name') FROM quack_query_by_name('qk', 'SELECT name FROM whoami()'));
+----
+true	true
