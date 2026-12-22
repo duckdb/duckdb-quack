@@ -30,7 +30,7 @@ public:
 	//! How long opening a connection may take: the TCP connect and the TLS handshake. A request that waits
 	//! shorter than this (see QuackTransportRequest::timeout_seconds) bounds it further.
 	static constexpr idx_t CONNECT_TIMEOUT_SECONDS = 30;
-	//! How long closing the connection waits for the server to acknowledge it.
+	//! How long closing the connection may take to tell the server. It does not wait for the server to answer.
 	static constexpr idx_t CLOSE_TIMEOUT_SECONDS = 2;
 
 public:

@@ -44,9 +44,19 @@ QuackPinnedTransport::QuackPinnedTransport(DatabaseInstance &db_p, const QuackCl
 }
 
 QuackPinnedTransport::~QuackPinnedTransport() {
-	// Destroying the client closes its connection, and the TLS shutdown waits for the server to answer. A
-	// server that is gone never does.
+	// Destroying the client closes its connection: the TLS shutdown tells the server, and then waits for the
+	// server to say the same. Telling it is bounded by CLOSE_TIMEOUT_SECONDS. The answer is not needed, and a
+	// server that is gone never gives it, so stop receiving first: the wait then ends at once. Otherwise every
+	// pooled client of a connection waits in turn.
 	SetTimeout(CLOSE_TIMEOUT_SECONDS);
+	auto socket = https_client->socket();
+	if (socket != INVALID_SOCKET) {
+#ifdef _WIN32
+		shutdown(socket, SD_RECEIVE);
+#else
+		shutdown(socket, SHUT_RD);
+#endif
+	}
 }
 
 void QuackPinnedTransport::SetTimeout(idx_t seconds) {
