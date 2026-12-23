@@ -49,7 +49,7 @@ static unique_ptr<FunctionData> QuackScanBind(ClientContext &context, TableFunct
 	auto client = client_connection.Checkout(context);
 
 	bind_data->query_uuid = UUID::GenerateRandomUUID();
-	auto bind_response = client->Request<PrepareResponseMessage>(
+	auto bind_response = client.Request<PrepareResponseMessage>(
 	    context, make_uniq<PrepareRequestMessage>(client_connection.ConnectionId(), query, bind_data->query_uuid));
 
 	return_types = bind_response->Types();
@@ -104,7 +104,7 @@ static unique_ptr<FunctionData> QuackScanBindCatalogName(ClientContext &context,
 	bind_data->client_connection = catalog.GetClientConnection();
 	auto client = bind_data->client_connection->Checkout(context);
 	bind_data->query_uuid = UUID::GenerateRandomUUID();
-	auto bind_response = client->Request<PrepareResponseMessage>(
+	auto bind_response = client.Request<PrepareResponseMessage>(
 	    context,
 	    make_uniq<PrepareRequestMessage>(bind_data->client_connection->ConnectionId(), query, bind_data->query_uuid));
 
@@ -264,7 +264,7 @@ unique_ptr<GlobalTableFunctionState> QuackScanInitGlobal(ClientContext &context,
 		auto &client_connection = *bind_data.client_connection;
 		auto client = client_connection.Checkout(context);
 		query_uuid = UUID::GenerateRandomUUID();
-		auto response_message = client->Request<PrepareResponseMessage>(
+		auto response_message = client.Request<PrepareResponseMessage>(
 		    context, make_uniq<PrepareRequestMessage>(client_connection.ConnectionId(), query, query_uuid));
 		needs_more_fetch = response_message->NeedsMoreFetch();
 		// fetch the result
@@ -312,7 +312,7 @@ static void SendAcknowledgement(ClientContext &context, QuackScanGlobalState &gl
 	}
 	try {
 		auto client = bind_data.client_connection->Checkout(context);
-		client->Request<SuccessResponse>(
+		client.Request<SuccessResponse>(
 		    context,
 		    make_uniq<AcknowledgementMessage>(bind_data.client_connection->ConnectionId(), global_state.query_uuid));
 	} catch (const std::exception &e) {

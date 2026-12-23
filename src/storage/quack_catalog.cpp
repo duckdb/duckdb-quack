@@ -106,7 +106,7 @@ unique_ptr<ColumnDataCollection> QuackCatalog::ExecuteCommandInternal(ClientCont
 	// get a client to query
 	auto client = client_connection->Checkout(context);
 	auto response =
-	    client->Request<PrepareResponseMessage>(context, make_uniq<PrepareRequestMessage>(GetConnectionId(), query, 0));
+	    client.Request<PrepareResponseMessage>(context, make_uniq<PrepareRequestMessage>(GetConnectionId(), query, 0));
 	chunk_collection->Initialize(response->Types());
 	for (auto &chunk : response->MutableResults()) {
 		chunk_collection->Append(chunk->Chunk());
@@ -119,7 +119,7 @@ unique_ptr<ColumnDataCollection> QuackCatalog::ExecuteCommandInternal(ClientCont
 	if (response->NeedsMoreFetch()) {
 		for (idx_t batch_index = 1;; batch_index++) {
 			// ack everything before this batch: we never ask for an earlier batch again
-			auto fetch_response = client->Request<FetchResponseMessage>(
+			auto fetch_response = client.Request<FetchResponseMessage>(
 			    context, make_uniq<FetchRequestMessage>(GetConnectionId(), query_uuid, batch_index, batch_index - 1));
 			if (fetch_response->MutableResults().empty()) {
 				// an empty FETCH is how the server says the result is exhausted (cf. QuackScan)

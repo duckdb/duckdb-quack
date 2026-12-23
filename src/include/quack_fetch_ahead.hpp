@@ -59,8 +59,8 @@ private:
 	idx_t CurrentAck();
 	//! Return a checked-out client to the idle stack.
 	void ReturnClient(QuackLeasedClient client);
-	//! Task epilogue: recycle the client, settle counters, finish the buffer after the last fetch.
-	void FinishTask(QuackLeasedClient client, bool pushed_batch);
+	//! Task epilogue: settle counters, finish the buffer after the last fetch.
+	void FinishTask(bool pushed_batch);
 
 private:
 	unique_ptr<ManagedAsyncTaskQueue> queue;

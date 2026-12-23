@@ -24,7 +24,8 @@ void QuackClientConnection::CancelQuery(hugeint_t query_uuid) {
 	}
 	// get a cached client, if any
 	auto &client = cached_clients.back();
-	client->Request<SuccessResponse>(nullptr, make_uniq<CancelRequestMessage>(connection_id, query_uuid));
+	auto cancel = QuackClient::Encode(nullptr, make_uniq<CancelRequestMessage>(connection_id, query_uuid));
+	Request<SuccessResponse>(*client, cancel, nullptr);
 }
 
 QuackClient::QuackClient(DatabaseInstance &db_p, const QuackClientEndpoint &endpoint_p,
@@ -64,12 +65,8 @@ QuackEncodedRequest QuackClient::Encode(optional_ptr<ClientContext> context, uni
 	return result;
 }
 
-void QuackClient::SetRequestLogger(shared_ptr<Logger> logger) {
-	request_logger = std::move(logger);
-}
-
-void QuackClient::LogRequest(const QuackMessage &request, const QuackMessage &response, int64_t duration_ms) {
-	auto &logger = request_logger ? *request_logger : Logger::Get(db);
+void QuackClient::LogRequest(Logger &logger, const QuackMessage &request, const QuackMessage &response,
+                             int64_t duration_ms) {
 	if (!logger.ShouldLog(QuackLogType::NAME, QuackLogType::LEVEL)) {
 		return;
 	}
@@ -99,18 +96,18 @@ static idx_t ResponseTimeout(MessageType request_type) {
 	}
 }
 
-unique_ptr<QuackMessage> QuackClient::Send(const QuackEncodedRequest &request) {
+unique_ptr<QuackMessage> QuackClient::Exchange(const QuackEncodedRequest &request, const shared_ptr<Logger> &logger) {
 	D_ASSERT(request.message && request.payload);
 	auto &message = *request.message;
 	auto data = request.payload->GetData() + request.body_start;
 
 	auto start_time = QuackNowMillis();
-	auto response_body = transport->Post({data, request.body_size, request_logger, ResponseTimeout(message.Type())});
+	auto response_body = transport->Post({data, request.body_size, logger, ResponseTimeout(message.Type())});
 	auto duration_ms = QuackNowMillis() - start_time;
 
 	MemoryStream read_stream((data_ptr_t)response_body.data(), response_body.size());
 	auto response = QuackMessage::FromMemoryStream(read_stream);
-	LogRequest(message, *response, duration_ms);
+	LogRequest(logger ? *logger : Logger::Get(db), message, *response, duration_ms);
 	return response;
 }
 
@@ -144,7 +141,8 @@ QuackClientConnection::~QuackClientConnection() {
 		try {
 			auto &client = cached_clients.back();
 			// Best effort: a server that is gone does not hold this up, see TEARDOWN_TIMEOUT_SECONDS.
-			client->Request<SuccessResponse>(nullptr, make_uniq<DisconnectMessage>(connection_id));
+			auto disconnect = QuackClient::Encode(nullptr, make_uniq<DisconnectMessage>(connection_id));
+			Request<SuccessResponse>(*client, disconnect, nullptr);
 		} catch (...) {
 		}
 	}
@@ -158,7 +156,8 @@ void QuackClientConnection::StartHeartbeat() {
 
 //! A failed attempt is not terminal: the worker swallows the throw and retries next interval.
 void QuackClientConnection::SendHeartbeat() {
-	heartbeat_client->Request<SuccessResponse>(nullptr, make_uniq<HeartbeatRequestMessage>(connection_id));
+	auto request = QuackClient::Encode(nullptr, make_uniq<HeartbeatRequestMessage>(connection_id));
+	Request<SuccessResponse>(*heartbeat_client, request, nullptr);
 }
 
 void QuackClient::ValidateClientId(const string &client_id) {
@@ -223,12 +222,12 @@ shared_ptr<QuackClientConnection> QuackClientConnection::Connect(ClientContext &
 
 	// open a HTTP client to the server
 	auto client = QuackClient::Create(context, endpoint);
-	// it is not checked out from a connection yet, which is what sets the logger otherwise
-	client->SetRequestLogger(context.GetContext().GetLoggerPtr());
 
 	// submit the connection request
-	auto connection_request_response = client->Request<ConnectionResponseMessage>(
+	auto connection_request = QuackClient::Encode(
 	    context, make_uniq<ConnectionRequestMessage>(token, std::move(client_id), heartbeat_timeout_seconds));
+	auto connection_request_response = ExpectResponse<ConnectionResponseMessage>(
+	    client->Exchange(connection_request, context.GetContext().GetLoggerPtr()));
 	// Validate the server's selected protocol version before trusting the connection (client speaks QUACK_VERSION).
 	if (connection_request_response->QuackVersion() != QUACK_VERSION) {
 		throw IOException("Incompatible Quack protocol version: server uses %llu, client supports %llu",
@@ -277,26 +276,21 @@ QuackLeasedClient QuackClientConnection::Checkout(ClientContext &context) const 
 	if (!client) {
 		client = QuackClient::Create(context, endpoint);
 	}
-	client->SetRequestLogger(context.GetContext().GetLoggerPtr());
-	client->SetOwnerConnection(this);
-	return QuackLeasedClient(client.release(), ReturnLeasedClient {shared_from_this()});
+	return QuackLeasedClient(std::move(client), shared_from_this(), context.GetContext().GetLoggerPtr());
 }
 
-void QuackClient::ThrowUnexpectedResponse(const QuackMessage &response, MessageType expected) {
+void QuackClientConnection::NoteResponse(const QuackMessage &response) const {
+	if (response.Type() == MessageType::ERROR_RESPONSE && response.Cast<ErrorResponse>().MustInvalidate()) {
+		server_invalidated = true;
+	}
+}
+
+void QuackClientConnection::ThrowUnexpectedResponse(const QuackMessage &response, MessageType expected) {
 	if (response.Type() != MessageType::ERROR_RESPONSE) {
 		throw IOException("Expected %s message, got %s instead", MessageTypeToString(expected),
 		                  MessageTypeToString(response.Type()));
 	}
-	auto &error_response = response.Cast<ErrorResponse>();
-	if (error_response.MustInvalidate() && owner_connection) {
-		// the database of the server died, and this connection with it
-		owner_connection->MarkServerInvalidated();
-	}
-	error_response.Error().Throw();
-}
-
-void QuackClientConnection::MarkServerInvalidated() const {
-	server_invalidated = true;
+	response.Cast<ErrorResponse>().Error().Throw();
 }
 
 void QuackClientConnection::StoreClient(unique_ptr<QuackClient> client_p) const {
@@ -306,10 +300,12 @@ void QuackClientConnection::StoreClient(unique_ptr<QuackClient> client_p) const 
 		// server-side connection slot instead of retaining an idle keep-alive the server must carry.
 		return;
 	}
-	// Undo what Checkout set: a pooled client serves no query, so the teardown must not log under the last one.
-	client_p->SetRequestLogger(nullptr);
-	client_p->SetOwnerConnection(nullptr);
 	cached_clients.push_back(std::move(client_p));
+}
+
+QuackLeasedClient::QuackLeasedClient(unique_ptr<QuackClient> client_p,
+                                     shared_ptr<const QuackClientConnection> connection_p, shared_ptr<Logger> logger_p)
+    : client(client_p.release(), ReturnLeasedClient {std::move(connection_p)}), logger(std::move(logger_p)) {
 }
 
 void ReturnLeasedClient::operator()(QuackClient *client) const {

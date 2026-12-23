@@ -84,7 +84,7 @@ unique_ptr<GlobalSinkState> QuackInsert::GetGlobalSinkState(ClientContext &conte
 	auto client = quack_catalog.GetClientConnection()->Checkout(context);
 	auto prepare = make_uniq<PrepareRequestMessage>(quack_catalog.GetConnectionId(), sql, query_uuid);
 	prepare->SetInlineRows(optional_idx(0));
-	client->Request<PrepareResponseMessage>(context, std::move(prepare));
+	client.Request<PrepareResponseMessage>(context, std::move(prepare));
 
 	auto emitter = MakeQuackSendDataEmitter(context, *table_entry, std::move(stream_id), query_uuid, debug_delay_ms,
 	                                        debug_duplicate_sends, debug_drop_batch);

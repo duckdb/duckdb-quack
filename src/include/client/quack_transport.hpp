@@ -21,8 +21,8 @@ struct QuackTransportRequest {
 	//! The serialized request message.
 	const_data_ptr_t data;
 	idx_t size;
-	//! Where the transport logs this request: under the query it is sent for, see QuackClient::SetRequestLogger.
-	//! Null when it is sent for none (a heartbeat, the teardown).
+	//! Where the transport logs this request: under the query it is sent for. Null when it is sent
+	//! for none (a heartbeat, the teardown).
 	shared_ptr<Logger> logger;
 	//! How long the transport waits for the peer whenever it sends or receives, in seconds. It bounds a
 	//! silence, not the request as a whole. QuackClient picks it by the type of the message. Opening a

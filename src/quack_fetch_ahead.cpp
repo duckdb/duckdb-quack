@@ -32,11 +32,11 @@ public:
 			ExecuteInternal();
 		} catch (std::exception &ex) {
 			fetcher.buffer->SetError(ErrorData(ex));
-			fetcher.FinishTask(std::move(client), false);
+			fetcher.FinishTask(false);
 			throw;
 		} catch (...) {
 			fetcher.buffer->SetError(ErrorData("Unknown error in quack fetch task"));
-			fetcher.FinishTask(std::move(client), false);
+			fetcher.FinishTask(false);
 			throw;
 		}
 	}
@@ -45,7 +45,7 @@ private:
 	void ExecuteInternal() {
 		// Called off the execution thread: must not touch ClientContext.
 		// The request names its batch index, so an HTTP retry asks for the SAME batch again.
-		auto response = client->Request<FetchResponseMessage>(request);
+		auto response = client.Request<FetchResponseMessage>(request);
 		auto chunks = std::move(response->MutableResults());
 		// Recycle the client before publishing: a TopUp triggered by this batch needs an idle client.
 		fetcher.ReturnClient(std::move(client));
@@ -75,7 +75,7 @@ private:
 			fetcher.RecordReceived(request_index);
 			pushed = true;
 		}
-		fetcher.FinishTask(nullptr, pushed);
+		fetcher.FinishTask(pushed);
 	}
 
 private:
@@ -222,10 +222,7 @@ void QuackFetcher::ReturnClient(QuackLeasedClient client) {
 	idle_clients.push_back(std::move(client));
 }
 
-void QuackFetcher::FinishTask(QuackLeasedClient client, bool pushed_batch) {
-	if (client) {
-		ReturnClient(std::move(client));
-	}
+void QuackFetcher::FinishTask(bool pushed_batch) {
 	if (!pushed_batch) {
 		// Nothing entered the buffer for this fetch; release its pipeline slot.
 		--outstanding;

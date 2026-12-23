@@ -44,7 +44,7 @@ static unique_ptr<FunctionData> QuackCancelBind(ClientContext &context, TableFun
 	auto client = client_connection->Checkout(context);
 
 	// Target connection goes in the header; zero UUID = cancel whatever is running
-	auto response = client->Request<SuccessResponse>(
+	auto response = client.Request<SuccessResponse>(
 	    context, make_uniq<CancelRequestMessage>(target_connection_id, hugeint_t {0, 0}));
 	return make_uniq<QuackCancelBindData>(std::move(target_connection_id), true);
 }

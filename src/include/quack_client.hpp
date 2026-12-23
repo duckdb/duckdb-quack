@@ -12,6 +12,7 @@
 
 namespace duckdb {
 class QuackClientConnection;
+class QuackLeasedClient;
 class QuackTransport;
 
 //! The active query's id, for log correlation. Invalid when no query runs (e.g. transaction start).
@@ -28,8 +29,9 @@ struct QuackEncodedRequest {
 	idx_t body_size = 0;
 };
 
-//! Sends Quack messages to one endpoint and returns the responses. How the bytes travel is the transport's
-//! business (see QuackTransport); everything else about a request happens here, once.
+//! Exchanges Quack messages with one endpoint, over one transport, one at a time. How the bytes travel is the
+//! transport's business (see QuackTransport). What an answer means for the session, and for the query that asked,
+//! is QuackClientConnection's: a client knows neither, and keeps nothing between two requests.
 //!
 //! Not thread-safe: a client has one user at a time. That is whoever leased it, the heartbeat thread for its own
 //! client, or the connection for a client in the pool, which it uses with its lock held or in its destructor.
@@ -55,39 +57,20 @@ public:
 	QuackClient(DatabaseInstance &db_p, const QuackClientEndpoint &endpoint_p, unique_ptr<QuackTransport> transport_p);
 	~QuackClient();
 
-	template <class TARGET>
-	unique_ptr<TARGET> Request(optional_ptr<ClientContext> context, unique_ptr<QuackMessage> request_message) {
-		return Request<TARGET>(Encode(context, std::move(request_message)));
-	}
-
-	//! The same for a request that is already encoded. Needs no context, so an ASYNC-pool thread can call it.
-	template <class TARGET>
-	unique_ptr<TARGET> Request(const QuackEncodedRequest &request) {
-		auto response = Send(request);
-		if (response->Type() != TARGET::TYPE) {
-			ThrowUnexpectedResponse(*response, TARGET::TYPE);
-		}
-		return unique_ptr_cast<QuackMessage, TARGET>(std::move(response));
-	}
-
-	//! Encode a message now, to send it later with Request. It gets the client_query_id of the active query of
-	//! `context`, if there is one.
-	static QuackEncodedRequest Encode(optional_ptr<ClientContext> context, unique_ptr<QuackMessage> message);
-
-	//! The connection this client is checked out from, which is marked when the server says its database died.
-	//! Null when it is not checked out: the connection request, a heartbeat, the teardown.
-	void SetOwnerConnection(optional_ptr<const QuackClientConnection> owner_connection_p) {
-		owner_connection = owner_connection_p;
-	}
-
-	//! The logger for the requests of this client: that of the query that has it checked out, so that a request
-	//! sent from a pool thread, which has no ClientContext, logs under that query too. Null when no query has it
-	//! (a heartbeat, the teardown): the Quack log then uses the database's logger, and HTTP is not logged.
-	void SetRequestLogger(shared_ptr<Logger> logger);
-
 	//! A client for the endpoint. The settings of the context that decide how it reaches the endpoint are read
 	//! here, so call this on the thread of that context. It connects on its first request.
 	static unique_ptr<QuackClient> Create(ClientContext &context, const QuackClientEndpoint &endpoint);
+
+	//! Encode a message, to send it now or later. It gets the client_query_id of the active query of `context`, if
+	//! there is one.
+	static QuackEncodedRequest Encode(optional_ptr<ClientContext> context, unique_ptr<QuackMessage> message);
+
+	//! Send a request and return the response, also when that is an error of the server. Throws when there is none.
+	//! Needs no context, so an ASYNC-pool thread can call it.
+	//!
+	//! `logger` is that of the query the request is sent for. Null when it is sent for none (a heartbeat, the
+	//! teardown): the Quack log then uses the database's logger, and HTTP is not logged.
+	unique_ptr<QuackMessage> Exchange(const QuackEncodedRequest &request, const shared_ptr<Logger> &logger);
 
 	//! Resolve the effective client_id for a new connection
 	static string ResolveClientId(ClientContext &context, optional_ptr<const Value> explicit_value);
@@ -100,22 +83,12 @@ public:
 	static void ValidateHeartbeatTimeout(idx_t heartbeat_timeout_seconds);
 
 private:
-	//! Every request goes through here: send its bytes, decode the response, log the two.
-	unique_ptr<QuackMessage> Send(const QuackEncodedRequest &request);
-	//! Throws the error the server answered with, or says that the response is of the wrong type.
-	[[noreturn]] void ThrowUnexpectedResponse(const QuackMessage &response, MessageType expected);
-
-	//! Write a request and its response to the Quack log, see SetRequestLogger.
-	void LogRequest(const QuackMessage &request, const QuackMessage &response, int64_t duration_ms);
+	//! Write a request and its response to the Quack log.
+	void LogRequest(Logger &logger, const QuackMessage &request, const QuackMessage &response, int64_t duration_ms);
 
 private:
 	DatabaseInstance &db;
 	QuackClientEndpoint endpoint;
-	//! See SetRequestLogger
-	shared_ptr<Logger> request_logger;
-	//! See SetOwnerConnection
-	optional_ptr<const QuackClientConnection> owner_connection;
-	//! Carries the bytes.
 	unique_ptr<QuackTransport> transport;
 };
 
@@ -126,9 +99,8 @@ struct ReturnLeasedClient {
 	void operator()(QuackClient *client) const;
 };
 
-//! A client that is checked out from a connection. Destroying it gives the client back.
-using QuackLeasedClient = unique_ptr<QuackClient, ReturnLeasedClient>;
-
+//! A session on a Quack server, and the clients that carry its requests. Every response passes here, so this is
+//! where it is decided what one means for the session.
 class QuackClientConnection : public enable_shared_from_this<QuackClientConnection> {
 public:
 	QuackClientConnection(unique_ptr<QuackClient> client_p, unique_ptr<QuackClient> heartbeat_client_p,
@@ -152,16 +124,33 @@ public:
 
 	//! Check out a client: a cached one, or a new one if there is none. It goes back when the result is destroyed.
 	//! Until then its requests log under the query of `context`.
-	//! Throws once the server has told us its database is gone - see MarkServerInvalidated.
+	//! Throws once the server has told us its database is gone - see server_invalidated.
 	QuackLeasedClient Checkout(ClientContext &context) const;
 
-	//! The server's database is invalidated, so this connection is a dead end - fail fast on it. Reconnecting
-	//! would be worse than useless: an invalidated server cannot run its authentication query either, so it
-	//! rejects every reconnect with a misleading "Authentication failed".
-	void MarkServerInvalidated() const;
-
 private:
+	friend class QuackLeasedClient;
 	friend struct ReturnLeasedClient;
+
+	//! Send a request of this session over one of its clients. Throws the error if the server answers with one.
+	template <class TARGET>
+	unique_ptr<TARGET> Request(QuackClient &client, const QuackEncodedRequest &request,
+	                           const shared_ptr<Logger> &logger) const {
+		auto response = client.Exchange(request, logger);
+		NoteResponse(*response);
+		return ExpectResponse<TARGET>(std::move(response));
+	}
+	//! Take from a response what it says about the session.
+	void NoteResponse(const QuackMessage &response) const;
+
+	template <class TARGET>
+	static unique_ptr<TARGET> ExpectResponse(unique_ptr<QuackMessage> response) {
+		if (response->Type() != TARGET::TYPE) {
+			ThrowUnexpectedResponse(*response, TARGET::TYPE);
+		}
+		return unique_ptr_cast<QuackMessage, TARGET>(std::move(response));
+	}
+	//! Throws the error the server answered with, or says that the response is of the wrong type.
+	[[noreturn]] static void ThrowUnexpectedResponse(const QuackMessage &response, MessageType expected);
 
 	void StartHeartbeat();
 	void SendHeartbeat();
@@ -173,6 +162,9 @@ private:
 	//! Lease timeout accepted by the server during the connection handshake.
 	idx_t heartbeat_timeout_seconds;
 	mutable mutex lock;
+	//! The server's database is invalidated, so this connection is a dead end - fail fast on it. Reconnecting
+	//! would be worse than useless: an invalidated server cannot run its authentication query either, so it
+	//! rejects every reconnect with a misleading "Authentication failed".
 	mutable atomic<bool> server_invalidated {false};
 	//! Bounds cached_clients: each cached client holds a persistent socket that pins a server
 	//! connection slot, so an unbounded cache would let one attach starve the server's budget.
@@ -183,6 +175,33 @@ private:
 	//! every pooled client checked out, and it must not take one from them.
 	unique_ptr<QuackClient> heartbeat_client;
 	QuackPeriodicWorker heartbeat;
+};
+
+//! A client that is checked out from a connection for a query: what that query sends its requests with. Destroying
+//! it gives the client back.
+class QuackLeasedClient {
+public:
+	//! Holds no client, like one that is moved from.
+	QuackLeasedClient() = default;
+	QuackLeasedClient(unique_ptr<QuackClient> client, shared_ptr<const QuackClientConnection> connection,
+	                  shared_ptr<Logger> logger);
+
+	//! Send a request and wait for the response. Throws the error if the server answers with one.
+	template <class TARGET>
+	unique_ptr<TARGET> Request(ClientContext &context, unique_ptr<QuackMessage> message) {
+		return Request<TARGET>(QuackClient::Encode(context, std::move(message)));
+	}
+	//! The same for a request that is already encoded. Needs no context, so an ASYNC-pool thread can call it.
+	template <class TARGET>
+	unique_ptr<TARGET> Request(const QuackEncodedRequest &request) {
+		auto &leased = *client;
+		return client.get_deleter().connection->Request<TARGET>(leased, request, logger);
+	}
+
+private:
+	unique_ptr<QuackClient, ReturnLeasedClient> client;
+	//! That of the query. A pool thread has no context to take it from.
+	shared_ptr<Logger> logger;
 };
 
 } // namespace duckdb
