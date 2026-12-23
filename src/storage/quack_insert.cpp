@@ -81,10 +81,10 @@ unique_ptr<GlobalSinkState> QuackInsert::GetGlobalSinkState(ClientContext &conte
 
 	// inline_rows = 0, because the statement waits for our batches and has no row to answer with. The
 	// scan registers the stream while it binds, so PREPARE must land before the first batch.
-	auto client_wrapper = quack_catalog.GetClientConnection()->GetClient(context);
+	auto client = quack_catalog.GetClientConnection()->Checkout(context);
 	auto prepare = make_uniq<PrepareRequestMessage>(quack_catalog.GetConnectionId(), sql, query_uuid);
 	prepare->SetInlineRows(optional_idx(0));
-	client_wrapper->GetClient().Request<PrepareResponseMessage>(context, std::move(prepare));
+	client.Request<PrepareResponseMessage>(context, std::move(prepare));
 
 	auto emitter = MakeQuackSendDataEmitter(context, *table_entry, std::move(stream_id), query_uuid, debug_delay_ms,
 	                                        debug_duplicate_sends, debug_drop_batch);

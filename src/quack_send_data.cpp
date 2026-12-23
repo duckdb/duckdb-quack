@@ -7,7 +7,6 @@
 #include "duckdb/main/client_context.hpp"
 
 #include "quack_client.hpp"
-#include "quack_log.hpp"
 #include "quack_message.hpp"
 #include "storage/quack_catalog.hpp"
 #include "storage/quack_table.hpp"
@@ -20,12 +19,8 @@ namespace duckdb {
 // Sends one serialized payload on an async-pool thread, and reads the answer.
 class QuackSendDataTask : public AsyncTask {
 public:
-	QuackSendDataTask(unique_ptr<QuackClientWrapper> client_wrapper_p, unique_ptr<MemoryStream> payload_p,
-	                  idx_t body_start_p, idx_t body_size_p, string connection_id_p, optional_idx client_query_id_p,
-	                  shared_ptr<Logger> logger_p, idx_t debug_delay_ms_p)
-	    : client_wrapper(std::move(client_wrapper_p)), payload(std::move(payload_p)), body_start(body_start_p),
-	      body_size(body_size_p), connection_id(std::move(connection_id_p)), client_query_id(client_query_id_p),
-	      logger(std::move(logger_p)), debug_delay_ms(debug_delay_ms_p) {
+	QuackSendDataTask(QuackLeasedClient client_p, QuackEncodedRequest request_p, idx_t debug_delay_ms_p)
+	    : client(std::move(client_p)), request(std::move(request_p)), debug_delay_ms(debug_delay_ms_p) {
 	}
 
 	void Execute() override {
@@ -34,42 +29,14 @@ public:
 			RandomEngine random;
 			ThreadUtil::SleepMs(random.NextRandomInteger(0, NumericCast<uint32_t>(debug_delay_ms)));
 		}
-		auto &client = client_wrapper->GetClient();
-		auto start_time = QuackNowMillis();
-		// context=nullptr: this thread must not touch ClientContext.
-		// The payload holds its batch index, so a retry sends the same batch again.
-		auto response_body = client.PostRaw(nullptr, payload->GetData() + body_start, body_size);
-		auto duration_ms = QuackNowMillis() - start_time;
-
-		auto response = QuackClient::DecodeResponse(response_body);
-
-		string error;
-		if (response->Type() == MessageType::ERROR_RESPONSE) {
-			error = response->Cast<ErrorResponse>().ErrorMessage();
-		}
-		// The pool thread has no context, so log through the producer's logger.
-		client.LogRequest(Logger::Get(logger), MessageType::SEND_DATA_REQUEST, connection_id, client_query_id, string(),
-		                  duration_ms, response->Type(), error);
-
-		if (response->Type() == MessageType::ERROR_RESPONSE) {
-			// this path decodes the response itself instead of going through Request(), so note the error here too
-			client.NoteError(response->Cast<ErrorResponse>());
-			response->Cast<ErrorResponse>().Error().Throw();
-		}
-		if (response->Type() != SendDataResponseMessage::TYPE) {
-			throw IOException("Expected send_data_response, got %s instead", MessageTypeToString(response->Type()));
-		}
+		// This thread must not touch ClientContext.
+		// The request holds its batch index, so a retry sends the same batch again.
+		client.Request<SendDataResponseMessage>(request);
 	}
 
 private:
-	unique_ptr<QuackClientWrapper> client_wrapper;
-	unique_ptr<MemoryStream> payload;
-	//! Where the wire body starts in the payload buffer, and how long it runs.
-	idx_t body_start;
-	idx_t body_size;
-	string connection_id;
-	optional_idx client_query_id;
-	shared_ptr<Logger> logger;
+	QuackLeasedClient client;
+	QuackEncodedRequest request;
 	idx_t debug_delay_ms;
 };
 
@@ -99,7 +66,7 @@ public:
 		if (64 + connection_id.size() + stream_id.size() > QUACK_PAYLOAD_HEADER_BYTES) {
 			throw InternalException("SEND_DATA header does not fit its reserved space");
 		}
-		// The same client_query_id that QuackClient::EncodeRequest adds, taken while a context exists.
+		// The same client_query_id that QuackClient::Encode adds, taken while a context exists.
 		client_query_id = QuackActiveClientQueryId(context);
 		writer = make_uniq<QuackChunkPayloadWriter>(size_hint);
 	}
@@ -166,9 +133,9 @@ public:
 		try {
 			if (auto live = context.lock()) {
 				auto &quack_catalog = table.catalog.Cast<QuackCatalog>();
-				auto client_wrapper = quack_catalog.GetClientConnection()->GetClient(*live);
+				auto client = quack_catalog.GetClientConnection()->Checkout(*live);
 				auto cancel = make_uniq<CancelRequestMessage>(quack_catalog.GetConnectionId(), query_uuid);
-				client_wrapper->GetClient().Request<SuccessResponse>(*live, std::move(cancel));
+				client.Request<SuccessResponse>(*live, std::move(cancel));
 			}
 		} catch (...) { // NOLINT: best effort
 		}
@@ -183,12 +150,15 @@ public:
 	                     optional_ptr<const InterruptState> interrupt) override {
 		auto prepared = unique_ptr_cast<QuackPreparedBatch, QuackPreparedSendData>(std::move(batch));
 		// The dense index is known now, so the full header is written now, before the blob.
-		SendDataRequestMessage header_message(prepared->connection_id, prepared->stream_id);
-		header_message.SetChunkCount(prepared->chunk_count);
-		header_message.SetBatchIndex(dense_index);
-		header_message.SetClientQueryId(prepared->client_query_id);
-		auto body_start = QuackPrependHeader(*prepared->payload, header_message);
-		auto body_size = prepared->payload_size - body_start;
+		auto header_message = make_uniq<SendDataRequestMessage>(prepared->connection_id, prepared->stream_id);
+		header_message->SetChunkCount(prepared->chunk_count);
+		header_message->SetBatchIndex(dense_index);
+		header_message->SetClientQueryId(prepared->client_query_id);
+		QuackEncodedRequest request;
+		request.body_start = QuackPrependHeader(*prepared->payload, *header_message);
+		request.body_size = prepared->payload_size - request.body_start;
+		request.payload = std::move(prepared->payload);
+		request.message = std::move(header_message);
 
 		// DEBUG SETTING: lose one batch on purpose. The terminal message announces the full count, so
 		// the server must fail the statement. It must not insert only what arrived.
@@ -197,28 +167,16 @@ public:
 		}
 
 		auto &quack_catalog = table.catalog.Cast<QuackCatalog>();
-
-		// DEBUG SETTING: send the same batch again, to imitate a retry. The receiver must drop it.
-		unique_ptr<MemoryStream> duplicate;
+		auto connection = quack_catalog.GetClientConnection();
+		auto body_size = request.body_size;
 		if (debug_duplicate_sends) {
-			duplicate = make_uniq<MemoryStream>(Allocator::DefaultAllocator(), NextPowerOfTwo(body_size));
-			duplicate->WriteData(prepared->payload->GetData() + body_start, body_size);
-		}
-
-		auto connection_id = prepared->connection_id;
-		auto client_query_id = prepared->client_query_id;
-		auto client_wrapper = quack_catalog.GetClientConnection()->GetClient(context);
-		queue->Register(make_uniq<QuackSendDataTask>(std::move(client_wrapper), std::move(prepared->payload),
-		                                             body_start, body_size, connection_id, client_query_id,
-		                                             context.GetContext().GetLoggerPtr(), debug_delay_ms),
-		                body_size);
-		if (duplicate) {
-			auto retry_wrapper = quack_catalog.GetClientConnection()->GetClient(context);
-			queue->Register(make_uniq<QuackSendDataTask>(std::move(retry_wrapper), std::move(duplicate), 0, body_size,
-			                                             std::move(connection_id), client_query_id,
-			                                             context.GetContext().GetLoggerPtr(), debug_delay_ms),
+			// DEBUG SETTING: send the same batch twice, to imitate a retry. The receiver must drop one.
+			queue->Register(make_uniq<QuackSendDataTask>(connection->Checkout(context), request, debug_delay_ms),
 			                body_size);
 		}
+		// Moved, so that the payload is freed when it is sent, also while this thread is held back below.
+		queue->Register(make_uniq<QuackSendDataTask>(connection->Checkout(context), std::move(request), debug_delay_ms),
+		                body_size);
 		queue->ApplyBackpressure();
 		return true;
 	}
@@ -229,8 +187,7 @@ public:
 		queue.reset();
 
 		auto &quack_catalog = table.catalog.Cast<QuackCatalog>();
-		auto client_wrapper = quack_catalog.GetClientConnection()->GetClient(context);
-		auto &client = client_wrapper->GetClient();
+		auto client = quack_catalog.GetClientConnection()->Checkout(context);
 
 		// The terminal message is an ordinary SEND_DATA with no chunks. It closes the stream against the
 		// batch count, so a lost batch fails the statement.

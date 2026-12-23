@@ -5,10 +5,8 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 
-#include <openssl/ssl.h>
-#include <openssl/x509.h>
-
-#include "common/quack_tls.hpp"
+#include "client/quack_http_util_transport.hpp"
+#include "client/quack_pinned_transport.hpp"
 #include "quack_client.hpp"
 #include "quack_session_state.hpp"
 
@@ -26,11 +24,14 @@ void QuackClientConnection::CancelQuery(hugeint_t query_uuid) {
 	}
 	// get a cached client, if any
 	auto &client = cached_clients.back();
-	client->Request<SuccessResponse>(nullptr, make_uniq<CancelRequestMessage>(connection_id, query_uuid));
+	auto cancel = QuackClient::Encode(nullptr, make_uniq<CancelRequestMessage>(connection_id, query_uuid));
+	Request<SuccessResponse>(*client, cancel, nullptr);
 }
 
-QuackClient::QuackClient(DatabaseInstance &db_p, const QuackClientEndpoint &endpoint_p)
-    : db(db_p), endpoint(endpoint_p) {
+QuackClient::QuackClient(DatabaseInstance &db_p, const QuackClientEndpoint &endpoint_p,
+                         unique_ptr<QuackTransport> transport_p)
+    : db(db_p), endpoint(endpoint_p), transport(std::move(transport_p)) {
+	D_ASSERT(transport);
 }
 
 QuackClient::~QuackClient() {
@@ -47,258 +48,91 @@ optional_idx QuackActiveClientQueryId(ClientContext &context) {
 	return optional_idx(raw_query_id);
 }
 
-void QuackClient::EncodeRequest(optional_ptr<ClientContext> context, QuackMessage &message, MemoryStream &out) {
+QuackEncodedRequest QuackClient::Encode(optional_ptr<ClientContext> context, unique_ptr<QuackMessage> message) {
+	D_ASSERT(message);
 	if (context) {
 		// Inject client_query_id from the active query so client and server logs correlate.
 		auto client_query_id = QuackActiveClientQueryId(*context);
 		if (client_query_id.IsValid()) {
-			message.SetClientQueryId(client_query_id);
+			message->SetClientQueryId(client_query_id);
 		}
 	}
-	message.ToMemoryStream(out);
+	QuackEncodedRequest result;
+	result.payload = make_shared_ptr<MemoryStream>();
+	message->ToMemoryStream(*result.payload);
+	result.body_size = result.payload->GetPosition();
+	result.message = std::move(message);
+	return result;
 }
 
-unique_ptr<QuackMessage> QuackClient::DecodeResponse(const string &response_body) {
-	MemoryStream read_stream((data_ptr_t)response_body.data(), response_body.size());
-	return QuackMessage::FromMemoryStream(read_stream);
-}
-
-Logger &QuackClient::GetRequestLogger(optional_ptr<ClientContext> context) {
-	return context ? Logger::Get(*context) : Logger::Get(db);
-}
-
-void QuackClient::SetRequestLogger(shared_ptr<Logger> logger) {
-	request_logger = std::move(logger);
-}
-
-void QuackClient::LogRequest(Logger &logger, MessageType request_type, const string &connection_id,
-                             optional_idx client_query_id, const string &query, int64_t duration_ms,
-                             MessageType response_type, const string &error) {
+void QuackClient::LogRequest(Logger &logger, const QuackMessage &request, const QuackMessage &response,
+                             int64_t duration_ms) {
 	if (!logger.ShouldLog(QuackLogType::NAME, QuackLogType::LEVEL)) {
 		return;
 	}
+	string error;
+	if (response.Type() == MessageType::ERROR_RESPONSE) {
+		error = response.Cast<ErrorResponse>().ErrorMessage();
+	}
 	// client_id_hash and client_address are server-side fields, so they are empty here.
-	auto msg = QuackLogType::ConstructLogMessage(request_type, connection_id, string(), client_query_id, query,
-	                                             endpoint.HttpUrl(), duration_ms, response_type, error, string());
+	auto msg = QuackLogType::ConstructLogMessage(request.Type(), request.ConnectionId(), string(),
+	                                             request.ClientQueryId(), request.LoggableQuery(), endpoint.HttpUrl(),
+	                                             duration_ms, response.Type(), error, string());
 	logger.WriteLog(QuackLogType::NAME, QuackLogType::LEVEL, msg);
 }
 
-HttpsQuackClient::HttpsQuackClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p)
-    : QuackClient(db, endpoint_p) {
-	for (auto &header : endpoint.ExtraHttpHeaders()) {
-		extra_headers.InsertIfAbsent(header.first, header.second);
+//! How long a request of this type waits for the server, see the constants in QuackClient.
+static idx_t ResponseTimeout(MessageType request_type) {
+	switch (request_type) {
+	case MessageType::HEARTBEAT_REQUEST:
+	case MessageType::CANCEL_REQUEST:
+		return QuackClient::CONTROL_TIMEOUT_SECONDS;
+	case MessageType::CONNECTION_REQUEST:
+		return QuackClient::CONNECTION_TIMEOUT_SECONDS;
+	case MessageType::DISCONNECT_MESSAGE:
+		return QuackClient::TEARDOWN_TIMEOUT_SECONDS;
+	default:
+		return QuackClient::REQUEST_TIMEOUT_SECONDS;
 	}
 }
 
-HttpsQuackClient::~HttpsQuackClient() {
-}
-
-string HttpsQuackClient::PostRawLocked(const_data_ptr_t data, idx_t size) {
-	D_ASSERT(http_params);
-	auto &http_util = HTTPUtil::Get(db);
-	auto request_url = endpoint.HttpUrl() + "/quack";
-	HTTPHeaders headers = extra_headers;
-	PostRequestInfo post_request(request_url, headers, *http_params, data, size);
-	unique_ptr<HTTPResponse> response;
-	try {
-		response = http_util.Request(post_request, http_client);
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		throw IOException("Failed to send message: %s", error.Message());
-	}
-	if (!response || !response->Success()) {
-		string error = response ? response->GetError() : "no response";
-		throw IOException("Failed to send message: %s", error);
-	}
-	return std::move(post_request.buffer_out);
-}
-
-void HttpsQuackClient::EnsureHttpParams(optional_ptr<ClientContext> context) {
-	if (!http_params) {
-		auto &http_util = HTTPUtil::Get(db);
-		auto request_url = endpoint.HttpUrl() + "/quack";
-		if (context && context->transaction.HasActiveTransaction()) {
-			http_params = http_util.InitializeParameters(*context, request_url);
-		} else {
-			http_params = http_util.InitializeParameters(db, request_url);
-		}
-	}
-	http_params->timeout = HTTP_TIMEOUT_SECONDS;
-	http_params->retries = 0;
-	// http_params is cached across checkouts; re-scope its logger each request so a context-less
-	// teardown on a pooled client never logs under a prior query's scope.
-	if (request_logger) {
-		if (http_params->logger != request_logger) {
-			http_params->logger = request_logger;
-		}
-	} else if (!context) {
-		http_params->logger.reset();
-	}
-	if (teardown_request) {
-		// The final DisconnectMessage is best-effort. The transport derives its timeout from
-		// http_params->timeout, which a caller may have set very high (e.g. an hour) for long-running
-		// task dispatch. Against a gone or half-open peer at teardown that would block the destructor for
-		// the whole timeout, so cap it hard and drop retries — a couple of seconds, then give up.
-		http_params->timeout = 2;
-		http_params->timeout_usec = 0;
-		http_params->retries = 0;
-	}
-}
-
-void HttpsQuackClient::PrepareTeardownRequest() {
-	teardown_request = true;
-}
-
-string HttpsQuackClient::PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) {
-	lock_guard<mutex> guard(request_mutex);
-	EnsureHttpParams(context);
-	return PostRawLocked(data, size);
-}
-
-unique_ptr<QuackMessage> HttpsQuackClient::RequestInternal(optional_ptr<ClientContext> context,
-                                                           unique_ptr<QuackMessage> request_message) {
-	D_ASSERT(request_message);
-
-	lock_guard<mutex> guard(request_mutex);
-	EnsureHttpParams(context);
+unique_ptr<QuackMessage> QuackClient::Exchange(const QuackEncodedRequest &request, const shared_ptr<Logger> &logger) {
+	D_ASSERT(request.message && request.payload);
+	auto &message = *request.message;
+	auto data = request.payload->GetData() + request.body_start;
 
 	auto start_time = QuackNowMillis();
-	EncodeRequest(context, *request_message, write_stream);
-	auto response_body = PostRawLocked(write_stream.GetData(), write_stream.GetPosition());
-	auto response_message = DecodeResponse(response_body);
+	auto response_body = transport->Post({data, request.body_size, logger, ResponseTimeout(message.Type())});
 	auto duration_ms = QuackNowMillis() - start_time;
 
-	string error;
-	if (response_message->Type() == MessageType::ERROR_RESPONSE) {
-		error = response_message->Cast<ErrorResponse>().ErrorMessage();
-	}
-	LogRequest(GetRequestLogger(context), request_message->Type(), request_message->ConnectionId(),
-	           request_message->ClientQueryId(), request_message->LoggableQuery(), duration_ms,
-	           response_message->Type(), error);
-
-	return response_message;
+	MemoryStream read_stream((data_ptr_t)response_body.data(), response_body.size());
+	auto response = QuackMessage::FromMemoryStream(read_stream);
+	LogRequest(logger ? *logger : Logger::Get(db), message, *response, duration_ms);
+	return response;
 }
 
-PinnedHttpsQuackClient::PinnedHttpsQuackClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint_p)
-    : QuackClient(db, endpoint_p) {
-	D_ASSERT(endpoint.Ssl() && !endpoint.SslFingerprint().empty());
-	https_client = make_uniq<duckdb_httplib_openssl::Client>(endpoint.HttpUrl());
-	// The pin is the whole trust decision: accept exactly the certificate with this fingerprint, reject
-	// anything else. Accepting here also skips the CA and hostname checks, which a self-signed
-	// certificate cannot pass anyway.
-	auto expected_fingerprint = endpoint.SslFingerprint();
-	https_client->set_session_verifier([expected_fingerprint](duckdb_httplib_openssl::tls::session_t session)
-	                                       -> duckdb_httplib_openssl::SSLVerifierResponse {
-		auto ssl = static_cast<SSL *>(session);
-		auto cert = SSL_get1_peer_certificate(ssl);
-		if (!cert) {
-			return duckdb_httplib_openssl::SSLVerifierResponse::CertificateRejected;
-		}
-		auto fingerprint = QuackTls::NormalizeFingerprint(QuackTls::CertificateFingerprint(cert));
-		X509_free(cert);
-		return fingerprint == expected_fingerprint ? duckdb_httplib_openssl::SSLVerifierResponse::CertificateAccepted
-		                                           : duckdb_httplib_openssl::SSLVerifierResponse::CertificateRejected;
-	});
-	duckdb_httplib_openssl::Headers extra_headers;
-	for (auto &header : endpoint.ExtraHttpHeaders()) {
-		extra_headers.insert(header);
-	}
-	https_client->set_default_headers(std::move(extra_headers));
-	https_client->set_keep_alive(true);
-	https_client->set_tcp_nodelay(true);
-	// Same knob the httpfs transport honors, so a caller that raised http_timeout for long requests
-	// gets the same bound here (seconds).
-	Value timeout_val;
-	if (db.TryGetCurrentSetting("http_timeout", timeout_val) && !timeout_val.IsNull()) {
-		auto timeout_seconds = NumericCast<time_t>(timeout_val.GetValue<uint64_t>());
-		https_client->set_connection_timeout(timeout_seconds, 0);
-		https_client->set_read_timeout(timeout_seconds, 0);
-		https_client->set_write_timeout(timeout_seconds, 0);
-	}
-}
-
-PinnedHttpsQuackClient::~PinnedHttpsQuackClient() {
-}
-
-void PinnedHttpsQuackClient::PrepareTeardownRequest() {
-	// see HttpsQuackClient::EnsureHttpParams: the final DisconnectMessage must not hang on a dead peer
-	https_client->set_connection_timeout(2, 0);
-	https_client->set_read_timeout(2, 0);
-	https_client->set_write_timeout(2, 0);
-}
-
-string PinnedHttpsQuackClient::PostRawLocked(const_data_ptr_t data, idx_t size) {
-	auto result = https_client->Post("/quack", const_char_ptr_cast(data), size, "application/vnd.duckdb");
-	if (!result) {
-		auto error = result.error();
-		if (error == duckdb_httplib_openssl::Error::SSLServerVerification) {
-			throw IOException("Failed to send message: the certificate presented by %s does not match the pinned "
-			                  "ssl_fingerprint",
-			                  endpoint.HttpUrl());
-		}
-		throw IOException("Failed to send message: %s error for HTTP POST to '%s/quack'",
-		                  duckdb_httplib_openssl::to_string(error), endpoint.HttpUrl());
-	}
-	if (result->status != 200) {
-		throw IOException("Failed to send message: HTTP %d for HTTP POST to '%s/quack'", result->status,
-		                  endpoint.HttpUrl());
-	}
-	return std::move(result->body);
-}
-
-string PinnedHttpsQuackClient::PostRaw(optional_ptr<ClientContext> context, const_data_ptr_t data, idx_t size) {
-	lock_guard<mutex> guard(request_mutex);
-	return PostRawLocked(data, size);
-}
-
-unique_ptr<QuackMessage> PinnedHttpsQuackClient::RequestInternal(optional_ptr<ClientContext> context,
-                                                                 unique_ptr<QuackMessage> request_message) {
-	D_ASSERT(request_message);
-
-	lock_guard<mutex> guard(request_mutex);
-
-	auto start_time = QuackNowMillis();
-	EncodeRequest(context, *request_message, write_stream);
-	auto response_body = PostRawLocked(write_stream.GetData(), write_stream.GetPosition());
-	auto response_message = DecodeResponse(response_body);
-	auto duration_ms = QuackNowMillis() - start_time;
-
-	string error;
-	if (response_message->Type() == MessageType::ERROR_RESPONSE) {
-		error = response_message->Cast<ErrorResponse>().ErrorMessage();
-	}
-	LogRequest(GetRequestLogger(context), request_message->Type(), request_message->ConnectionId(),
-	           request_message->ClientQueryId(), request_message->LoggableQuery(), duration_ms,
-	           response_message->Type(), error);
-
-	return response_message;
-}
-
-unique_ptr<QuackClient> QuackClient::GetClient(DatabaseInstance &db, const QuackClientEndpoint &endpoint) {
+unique_ptr<QuackClient> QuackClient::Create(ClientContext &context, const QuackClientEndpoint &endpoint) {
+	auto &db = *context.db;
 	if (!endpoint.SslFingerprint().empty()) {
 		// pinned: our own TLS client, nothing from httpfs is involved
-		return make_uniq<PinnedHttpsQuackClient>(db, endpoint);
+		return make_uniq<QuackClient>(db, endpoint, make_uniq<QuackPinnedTransport>(db, endpoint));
 	}
 	ExtensionHelper::AutoLoadExtension(db, "httpfs");
 	if (!db.ExtensionIsLoaded("httpfs")) {
 		throw MissingExtensionException("The quack extension requires the httpfs extension to be loaded!");
 	}
 
-	return make_uniq<HttpsQuackClient>(db, endpoint);
+	return make_uniq<QuackClient>(db, endpoint, make_uniq<QuackHttpUtilTransport>(context, endpoint));
 }
 
-unique_ptr<QuackClient> QuackClient::GetClient(ClientContext &context, const QuackClientEndpoint &endpoint) {
-	return GetClient(*context.db, endpoint);
-}
-
-QuackClientConnection::QuackClientConnection(DatabaseInstance &db_p, unique_ptr<QuackClient> client_p,
-                                             QuackClientEndpoint endpoint_p, string connection_id_p,
-                                             idx_t heartbeat_timeout_seconds_p, idx_t max_connections_cached_p)
-    : db(db_p), endpoint(std::move(endpoint_p)), connection_id(std::move(connection_id_p)),
-      heartbeat_timeout_seconds(heartbeat_timeout_seconds_p), max_connections_cached(max_connections_cached_p) {
-	if (client_p) {
-		StoreClient(std::move(client_p));
-	}
+QuackClientConnection::QuackClientConnection(unique_ptr<QuackClient> client_p,
+                                             unique_ptr<QuackClient> heartbeat_client_p, QuackClientEndpoint endpoint_p,
+                                             string connection_id_p, idx_t heartbeat_timeout_seconds_p,
+                                             idx_t max_connections_cached_p)
+    : endpoint(std::move(endpoint_p)), connection_id(std::move(connection_id_p)),
+      heartbeat_timeout_seconds(heartbeat_timeout_seconds_p), max_connections_cached(max_connections_cached_p),
+      heartbeat_client(std::move(heartbeat_client_p)) {
+	StoreClient(std::move(client_p));
 }
 
 QuackClientConnection::~QuackClientConnection() {
@@ -306,10 +140,9 @@ QuackClientConnection::~QuackClientConnection() {
 	if (!cached_clients.empty()) {
 		try {
 			auto &client = cached_clients.back();
-			// A dead peer at teardown must not block the destructor for the full request timeout (which
-			// task dispatch may have set to an hour). Bound the transport first.
-			client->PrepareTeardownRequest();
-			client->Request<SuccessResponse>(nullptr, make_uniq<DisconnectMessage>(connection_id));
+			// Best effort: a server that is gone does not hold this up, see TEARDOWN_TIMEOUT_SECONDS.
+			auto disconnect = QuackClient::Encode(nullptr, make_uniq<DisconnectMessage>(connection_id));
+			Request<SuccessResponse>(*client, disconnect, nullptr);
 		} catch (...) {
 		}
 	}
@@ -323,9 +156,8 @@ void QuackClientConnection::StartHeartbeat() {
 
 //! A failed attempt is not terminal: the worker swallows the throw and retries next interval.
 void QuackClientConnection::SendHeartbeat() {
-	auto client = TakeClient(nullptr);
-	client->Request<SuccessResponse>(nullptr, make_uniq<HeartbeatRequestMessage>(connection_id));
-	StoreClient(std::move(client));
+	auto request = QuackClient::Encode(nullptr, make_uniq<HeartbeatRequestMessage>(connection_id));
+	Request<SuccessResponse>(*heartbeat_client, request, nullptr);
 }
 
 void QuackClient::ValidateClientId(const string &client_id) {
@@ -377,59 +209,47 @@ idx_t QuackClient::ResolveHeartbeatTimeout(ClientContext &context, optional_ptr<
 	return timeout_seconds;
 }
 
-shared_ptr<QuackClientConnection> QuackClient::ConnectToServer(ClientContext &context,
-                                                               const QuackClientEndpoint &endpoint, string token,
-                                                               string client_id, idx_t heartbeat_timeout_seconds) {
+shared_ptr<QuackClientConnection> QuackClientConnection::Connect(ClientContext &context,
+                                                                 const QuackClientEndpoint &endpoint, string token,
+                                                                 string client_id, idx_t heartbeat_timeout_seconds) {
 	// Single choke point for every connection path (ATTACH + quack_query), so a malformed client_id is
 	// rejected here regardless of where it came from.
-	ValidateClientId(client_id);
-	ValidateHeartbeatTimeout(heartbeat_timeout_seconds);
+	QuackClient::ValidateClientId(client_id);
+	QuackClient::ValidateHeartbeatTimeout(heartbeat_timeout_seconds);
 	if (token.empty()) {
 		throw InvalidInputException("Could not find a Quack authentication token");
 	}
 
 	// open a HTTP client to the server
-	auto client = QuackClient::GetClient(context, endpoint);
+	auto client = QuackClient::Create(context, endpoint);
 
 	// submit the connection request
-	auto connection_request_response = client->Request<ConnectionResponseMessage>(
+	auto connection_request = QuackClient::Encode(
 	    context, make_uniq<ConnectionRequestMessage>(token, std::move(client_id), heartbeat_timeout_seconds));
+	auto connection_request_response = ExpectResponse<ConnectionResponseMessage>(
+	    client->Exchange(connection_request, context.GetContext().GetLoggerPtr()));
 	// Validate the server's selected protocol version before trusting the connection (client speaks QUACK_VERSION).
 	if (connection_request_response->QuackVersion() != QUACK_VERSION) {
 		throw IOException("Incompatible Quack protocol version: server uses %llu, client supports %llu",
 		                  connection_request_response->QuackVersion(), QUACK_VERSION);
 	}
 	auto accepted_heartbeat_timeout_seconds = connection_request_response->HeartbeatTimeoutSeconds();
-	ValidateHeartbeatTimeout(accepted_heartbeat_timeout_seconds);
+	QuackClient::ValidateHeartbeatTimeout(accepted_heartbeat_timeout_seconds);
 	// success! we got a connection id
 	auto connection_id = connection_request_response->ConnectionId();
 	// Cache at most one client per async send slot: pending SEND_DATA tasks can check out far more
 	// clients than ever POST concurrently, and each cached client pins a server connection slot.
 	idx_t pool_size = MaxValue<idx_t>(1, (idx_t)TaskScheduler::GetScheduler(context).NumberOfAsyncThreads());
+	// made here, for the context that connects: the thread that sends the heartbeats has none
+	auto heartbeat_client = QuackClient::Create(context, endpoint);
 	auto connection =
-	    make_shared_ptr<QuackClientConnection>(*context.db, std::move(client), endpoint, std::move(connection_id),
-	                                           accepted_heartbeat_timeout_seconds, pool_size);
+	    make_shared_ptr<QuackClientConnection>(std::move(client), std::move(heartbeat_client), endpoint,
+	                                           std::move(connection_id), accepted_heartbeat_timeout_seconds, pool_size);
 	connection->StartHeartbeat();
 	return connection;
 }
 
-unique_ptr<QuackClient> QuackClientConnection::TakeClient(optional_ptr<ClientContext> context) const {
-	unique_ptr<QuackClient> result;
-	{
-		lock_guard<mutex> guard(lock);
-		if (!cached_clients.empty()) {
-			result = std::move(cached_clients.back());
-			cached_clients.pop_back();
-		}
-	}
-	if (!result) {
-		result = QuackClient::GetClient(db, endpoint);
-	}
-	result->SetRequestLogger(context ? context->GetContext().GetLoggerPtr() : nullptr);
-	return result;
-}
-
-unique_ptr<QuackClientWrapper> QuackClientConnection::GetClient(ClientContext &context) const {
+QuackLeasedClient QuackClientConnection::Checkout(ClientContext &context) const {
 	if (server_invalidated) {
 		throw InvalidInputException(
 		    "The Quack server at %s invalidated its database, so this attached database is gone with it. The "
@@ -445,18 +265,32 @@ unique_ptr<QuackClientWrapper> QuackClientConnection::GetClient(ClientContext &c
 			                            endpoint.Address().ToString());
 		}
 	}
-	auto result = TakeClient(context);
-	return make_uniq<QuackClientWrapper>(std::move(result), shared_from_this());
+	unique_ptr<QuackClient> client;
+	{
+		lock_guard<mutex> guard(lock);
+		if (!cached_clients.empty()) {
+			client = std::move(cached_clients.back());
+			cached_clients.pop_back();
+		}
+	}
+	if (!client) {
+		client = QuackClient::Create(context, endpoint);
+	}
+	return QuackLeasedClient(std::move(client), shared_from_this(), context.GetContext().GetLoggerPtr());
 }
 
-void QuackClient::NoteError(const ErrorResponse &error_response) {
-	if (error_response.MustInvalidate() && owner_connection) {
-		owner_connection->MarkServerInvalidated();
+void QuackClientConnection::NoteResponse(const QuackMessage &response) const {
+	if (response.Type() == MessageType::ERROR_RESPONSE && response.Cast<ErrorResponse>().MustInvalidate()) {
+		server_invalidated = true;
 	}
 }
 
-void QuackClientConnection::MarkServerInvalidated() const {
-	server_invalidated = true;
+void QuackClientConnection::ThrowUnexpectedResponse(const QuackMessage &response, MessageType expected) {
+	if (response.Type() != MessageType::ERROR_RESPONSE) {
+		throw IOException("Expected %s message, got %s instead", MessageTypeToString(expected),
+		                  MessageTypeToString(response.Type()));
+	}
+	response.Cast<ErrorResponse>().Error().Throw();
 }
 
 void QuackClientConnection::StoreClient(unique_ptr<QuackClient> client_p) const {
@@ -466,26 +300,16 @@ void QuackClientConnection::StoreClient(unique_ptr<QuackClient> client_p) const 
 		// server-side connection slot instead of retaining an idle keep-alive the server must carry.
 		return;
 	}
-	// A pooled client has no owning query; drop the stamp so later teardown doesn't log under it.
-	client_p->SetRequestLogger(nullptr);
 	cached_clients.push_back(std::move(client_p));
 }
 
-QuackClientWrapper::QuackClientWrapper(unique_ptr<QuackClient> client_p,
-                                       shared_ptr<const QuackClientConnection> client_connection_p)
-    : client(std::move(client_p)), client_connection(std::move(client_connection_p)) {
-	// while checked out, the client knows which attachment it serves, so an error that kills the server can
-	// mark that attachment dead (see QuackClient::NoteError)
-	client->SetOwnerConnection(client_connection.get());
+QuackLeasedClient::QuackLeasedClient(unique_ptr<QuackClient> client_p,
+                                     shared_ptr<const QuackClientConnection> connection_p, shared_ptr<Logger> logger_p)
+    : client(client_p.release(), ReturnLeasedClient {std::move(connection_p)}), logger(std::move(logger_p)) {
 }
 
-QuackClientWrapper::~QuackClientWrapper() {
-	client->SetOwnerConnection(nullptr);
-	client_connection->StoreClient(std::move(client));
-}
-
-QuackClient &QuackClientWrapper::GetClient() {
-	return *client;
+void ReturnLeasedClient::operator()(QuackClient *client) const {
+	connection->StoreClient(unique_ptr<QuackClient>(client));
 }
 
 } // namespace duckdb

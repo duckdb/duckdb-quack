@@ -1,0 +1,41 @@
+# name: test/sql/heartbeat_session_settings.test
+# description: heartbeats reach the server by the HTTP settings of the session that attached, also while a statement runs
+# group: [sql]
+
+require quack
+
+require httpfs
+
+# On Windows the client's TLS library rejects this chain, see serve_ssl_chain.test.
+require notwindows
+
+# a failed HTTPS request is a failure here, not a reason to skip the test
+set ignore_error_messages
+
+statement ok
+set variable srv = (select {'uri': listen_uri} from quack_serve('quack:localhost:0', token => 'ssltoken', ssl_cert_file => 'test/certs/chain/fullchain.pem', ssl_key_file => 'test/certs/chain/leaf_key.pem'));
+
+# A setting of this session only: a client made from the settings of the database does not trust the server.
+statement ok
+SET ca_cert_file='test/certs/chain/root.pem';
+
+statement ok
+ATTACH (getvariable('srv').uri) AS rpc (TYPE quack, token 'ssltoken', disable_ssl false, heartbeat_timeout 2);
+
+# One request that outlasts the lease. Only heartbeats keep the session, and they cannot use the client this
+# statement has checked out.
+query I
+FROM quack_query_by_name('rpc', 'SELECT sleep_ms(5000) IS NULL');
+----
+true
+
+query I
+FROM quack_query_by_name('rpc', 'SELECT 42');
+----
+42
+
+statement ok
+DETACH rpc;
+
+statement ok
+CALL quack_stop(getvariable('srv').uri);

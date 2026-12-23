@@ -34,7 +34,7 @@ QuackCatalog::QuackCatalog(AttachedDatabase &db_p, const QuackClientEndpoint &en
     : Catalog(db_p) {
 	// connect to the server
 	client_connection =
-	    QuackClient::ConnectToServer(context, endpoint, token, std::move(client_id), heartbeat_timeout_seconds);
+	    QuackClientConnection::Connect(context, endpoint, token, std::move(client_id), heartbeat_timeout_seconds);
 
 	// load the entire catalog up-front
 	auto load_info = LoadCatalog(context);
@@ -104,8 +104,7 @@ optional_ptr<SchemaCatalogEntry> QuackCatalog::LookupSchema(CatalogTransaction t
 unique_ptr<ColumnDataCollection> QuackCatalog::ExecuteCommandInternal(ClientContext &context, const string &query) {
 	auto chunk_collection = make_uniq<ColumnDataCollection>(Allocator::DefaultAllocator());
 	// get a client to query
-	auto client_wrapper = client_connection->GetClient(context);
-	auto &client = client_wrapper->GetClient();
+	auto client = client_connection->Checkout(context);
 	auto response =
 	    client.Request<PrepareResponseMessage>(context, make_uniq<PrepareRequestMessage>(GetConnectionId(), query, 0));
 	chunk_collection->Initialize(response->Types());

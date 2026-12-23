@@ -41,8 +41,7 @@ static unique_ptr<FunctionData> QuackCancelBind(ClientContext &context, TableFun
 	auto &catalog = QuackCatalog::GetQuackCatalog(context, input.inputs[0]);
 	auto client_connection = catalog.Cast<QuackCatalog>().GetClientConnection();
 
-	auto client_wrapper = client_connection->GetClient(context);
-	auto &client = client_wrapper->GetClient();
+	auto client = client_connection->Checkout(context);
 
 	// Target connection goes in the header; zero UUID = cancel whatever is running
 	auto response = client.Request<SuccessResponse>(
