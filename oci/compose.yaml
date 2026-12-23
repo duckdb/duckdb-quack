@@ -2,9 +2,10 @@ name: quack
 
 services:
   quack:
-    build: .
+    build:
+      context: .
+      dockerfile: Containerfile
     image: duckdb-quack-server:v2.0.1
-    restart: unless-stopped
     # Plain HTTP: only reachable from this machine. Put a TLS proxy in front, or serve HTTPS, before exposing it further.
     ports:
       - "127.0.0.1:9494:9494"

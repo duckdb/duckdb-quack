@@ -1,12 +1,12 @@
-# Quack server in Docker
+# Quack server container image
 
 `quack-server.sh` starts a DuckDB CLI as a Quack server, configured entirely through environment variables. The
-`Dockerfile` packages it on Alpine with the DuckDB v2.0.1 release and its `quack` extension, and `compose.yaml` runs it.
+`Containerfile` packages it on Alpine with the DuckDB v2.0.1 release and its `quack` extension, and `compose.yaml` runs it.
 
 ## Quick start
 
 ```shell
-cd docker
+cd oci
 mkdir -p data                              # attached databases live here; must be writable by uid 1000
 openssl rand -hex 32 > quack_token
 DUCKDB_ATTACH='test.db,other*.db' docker compose up -d --build
@@ -24,7 +24,7 @@ SHOW ALL TABLES;
 
 | Variable | Meaning |
 |---|---|
-| `QUACK_TOKEN` / `QUACK_TOKEN_FILE` | Required, exactly one. The file form suits Docker secrets. |
+| `QUACK_TOKEN` / `QUACK_TOKEN_FILE` | Required, exactly one. The file form suits container secrets. |
 | `QUACK_DISABLE_SSL` | Required. `true` serves plain HTTP, `false` serves HTTPS. |
 | `QUACK_LISTEN` | Listen address, default `quack:localhost:9494` (`quack:0.0.0.0:9494` in the image). |
 | `QUACK_ALLOW_OTHER_HOSTNAME` | Allow listening on non-localhost addresses (`true` in the image). |
@@ -54,7 +54,7 @@ CREATE SECRET (TYPE quack, TOKEN '...', SSL_FINGERPRINT '67:05:...');
 A generated certificate lives in the container's home directory and changes when the container is recreated; mount a
 fixed pair and set `QUACK_SSL_CERT_FILE`/`QUACK_SSL_KEY_FILE` to keep the fingerprint stable.
 
-## Without Docker
+## Podman
 
 With rootless podman and [podman-compose](https://github.com/containers/podman-compose) (1.1 or later), add
 `compose.podman.yaml`, which maps the container user to yours and skips the pod:
@@ -62,6 +62,8 @@ With rootless podman and [podman-compose](https://github.com/containers/podman-c
 ```shell
 DUCKDB_ATTACH='test.db,other*.db' podman-compose -f compose.yaml -f compose.podman.yaml up -d --build
 ```
+
+## Without a container
 
 The script itself only needs a POSIX shell and a DuckDB CLI:
 
