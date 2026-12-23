@@ -1,0 +1,32 @@
+name: quack
+
+services:
+  quack:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: duckdb-quack-server:v2.0.1
+    # Plain HTTP: only reachable from this machine. Put a TLS proxy in front, or serve HTTPS, before exposing it further.
+    ports:
+      - "127.0.0.1:9494:9494"
+    volumes:
+      - ./data:/data
+    secrets:
+      - quack_token
+    environment:
+      QUACK_TOKEN_FILE: /run/secrets/quack_token
+      QUACK_DISABLE_SSL: "true"
+      DUCKDB_DATABASE: quack.db
+      DUCKDB_ATTACH: ${DUCKDB_ATTACH:-}
+      QUACK_ENABLE_RECONNECTS: "true"
+      WHOAMI_PROVIDER: docker
+    # Repeats the image's HEALTHCHECK, which podman drops when it builds OCI images.
+    healthcheck:
+      test: ["CMD-SHELL", "nc -w 2 127.0.0.1 9494 </dev/null"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+
+secrets:
+  quack_token:
+    file: ./quack_token
