@@ -89,11 +89,6 @@ public:
 	//! here, so call this on the thread of that context. It connects on its first request.
 	static unique_ptr<QuackClient> Create(ClientContext &context, const QuackClientEndpoint &endpoint);
 
-	//! Connects to a resolved endpoint; see QuackClientEndpoint::Resolve for where it and the token come from.
-	static shared_ptr<QuackClientConnection> ConnectToServer(ClientContext &context,
-	                                                         const QuackClientEndpoint &endpoint, string token,
-	                                                         string client_id, idx_t heartbeat_timeout_seconds);
-
 	//! Resolve the effective client_id for a new connection
 	static string ResolveClientId(ClientContext &context, optional_ptr<const Value> explicit_value);
 	//! Resolve the requested heartbeat lease timeout for a new connection
@@ -141,6 +136,10 @@ public:
 	                      idx_t max_connections_cached_p);
 	~QuackClientConnection();
 
+	//! Connects to a resolved endpoint; see QuackClientEndpoint::Resolve for where it and the token come from.
+	static shared_ptr<QuackClientConnection> Connect(ClientContext &context, const QuackClientEndpoint &endpoint,
+	                                                 string token, string client_id, idx_t heartbeat_timeout_seconds);
+
 	void CancelQuery(hugeint_t query_uuid);
 
 	const string &ConnectionId() const {
@@ -162,7 +161,6 @@ public:
 	void MarkServerInvalidated() const;
 
 private:
-	friend class QuackClient;
 	friend struct ReturnLeasedClient;
 
 	void StartHeartbeat();

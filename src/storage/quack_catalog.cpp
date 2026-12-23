@@ -34,7 +34,7 @@ QuackCatalog::QuackCatalog(AttachedDatabase &db_p, const QuackClientEndpoint &en
     : Catalog(db_p) {
 	// connect to the server
 	client_connection =
-	    QuackClient::ConnectToServer(context, endpoint, token, std::move(client_id), heartbeat_timeout_seconds);
+	    QuackClientConnection::Connect(context, endpoint, token, std::move(client_id), heartbeat_timeout_seconds);
 
 	// load the entire catalog up-front
 	auto load_info = LoadCatalog(context);

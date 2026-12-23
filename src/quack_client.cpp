@@ -210,13 +210,13 @@ idx_t QuackClient::ResolveHeartbeatTimeout(ClientContext &context, optional_ptr<
 	return timeout_seconds;
 }
 
-shared_ptr<QuackClientConnection> QuackClient::ConnectToServer(ClientContext &context,
-                                                               const QuackClientEndpoint &endpoint, string token,
-                                                               string client_id, idx_t heartbeat_timeout_seconds) {
+shared_ptr<QuackClientConnection> QuackClientConnection::Connect(ClientContext &context,
+                                                                 const QuackClientEndpoint &endpoint, string token,
+                                                                 string client_id, idx_t heartbeat_timeout_seconds) {
 	// Single choke point for every connection path (ATTACH + quack_query), so a malformed client_id is
 	// rejected here regardless of where it came from.
-	ValidateClientId(client_id);
-	ValidateHeartbeatTimeout(heartbeat_timeout_seconds);
+	QuackClient::ValidateClientId(client_id);
+	QuackClient::ValidateHeartbeatTimeout(heartbeat_timeout_seconds);
 	if (token.empty()) {
 		throw InvalidInputException("Could not find a Quack authentication token");
 	}
@@ -235,7 +235,7 @@ shared_ptr<QuackClientConnection> QuackClient::ConnectToServer(ClientContext &co
 		                  connection_request_response->QuackVersion(), QUACK_VERSION);
 	}
 	auto accepted_heartbeat_timeout_seconds = connection_request_response->HeartbeatTimeoutSeconds();
-	ValidateHeartbeatTimeout(accepted_heartbeat_timeout_seconds);
+	QuackClient::ValidateHeartbeatTimeout(accepted_heartbeat_timeout_seconds);
 	// success! we got a connection id
 	auto connection_id = connection_request_response->ConnectionId();
 	// Cache at most one client per async send slot: pending SEND_DATA tasks can check out far more
