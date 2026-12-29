@@ -45,9 +45,7 @@ unique_ptr<SecretEntry> FindByScope(ClientContext &context, const QuackScope &sc
 unique_ptr<SecretEntry> Find(ClientContext &context, optional_ptr<const Value> secret_name,
                              const QuackAddress &address) {
 	if (!secret_name) {
-		// from the most to the least specific scope
-		for (auto &scope : {QuackScope::Endpoint(address), QuackScope::Server(address), QuackScope::Host(address),
-		                    QuackScope(QuackScope::ALL_SERVERS)}) {
+		for (auto &scope : QuackScope::Covering(address)) {
 			if (auto secret = FindByScope(context, scope)) {
 				return secret;
 			}

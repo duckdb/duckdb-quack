@@ -51,23 +51,25 @@ uint16_t ParsePort(const string &input) {
 	return port;
 }
 
-//! The characters that are never encoded in a URI (RFC 3986, "unreserved").
-bool IsUnreserved(char c) {
-	return StringUtil::CharacterIsAlphaNumeric(c) || c == '-' || c == '.' || c == '_' || c == '~';
-}
-
-//! A path: segments of unreserved characters, each led by a `/`, and optionally a trailing `/`. Anything else
-//! could be encoded, decoded or resolved on the way to the server (by the HTTP client, a proxy or the server
-//! itself), and would then no longer be the path that was written.
-bool IsValidPath(const string &path) {
-	D_ASSERT(StringUtil::StartsWith(path, "/"));
-	if (!std::all_of(path.begin(), path.end(), [](char c) { return c == '/' || IsUnreserved(c); })) {
-		return false;
-	}
+//! The path of a URI as a prefix: without a trailing `/`. It is made of segments of the characters that are never
+//! encoded in a URI (RFC 3986, "unreserved"). Anything else could be encoded, decoded or resolved on the way to the
+//! server (by the HTTP client, a proxy or the server itself), and would then no longer be what was written.
+string ParsePrefix(string path) {
+	auto is_allowed = [](char c) {
+		return StringUtil::CharacterIsAlphaNumeric(c) || StringUtil::Contains("/-._~", c);
+	};
 	// no segment that is empty, `.` or `..`; the `/` that is added closes the last segment
 	auto segments = path + "/";
-	return !StringUtil::Contains(path, "//") && !StringUtil::Contains(segments, "/./") &&
-	       !StringUtil::Contains(segments, "/../");
+	if (!std::all_of(path.begin(), path.end(), is_allowed) || StringUtil::Contains(path, "//") ||
+	    StringUtil::Contains(segments, "/./") || StringUtil::Contains(segments, "/../")) {
+		throw InvalidInputException("Invalid path \"%s\" - must be made of segments of letters, digits, '-', '.', '_' "
+		                            "and '~', separated by '/'",
+		                            path);
+	}
+	if (StringUtil::EndsWith(path, "/")) {
+		path.pop_back();
+	}
+	return path;
 }
 
 //! A `quack:` URI taken apart.
@@ -109,28 +111,13 @@ ParsedUri ParseUri(const string &uri_p) {
 		throw InvalidInputException("Invalid Quack URI \"%s\": unexpected \"%s\" after the host", uri_p, server);
 	}
 
-	if (!uri.empty()) {
-		if (!IsValidPath(uri)) {
-			throw InvalidInputException("Invalid path \"%s\" - must be made of segments of letters, digits, '-', "
-			                            "'.', '_' and '~', separated by '/'",
-			                            uri);
-		}
-		if (StringUtil::EndsWith(uri, "/")) {
-			uri.pop_back();
-		}
-		result.prefix = std::move(uri);
-	}
+	result.prefix = ParsePrefix(std::move(uri));
 	return result;
 }
 
 //! The host the way it is written in a URI.
 string UriHost(bool ipv6, const string &host) {
 	return ipv6 ? "[" + host + "]" : host;
-}
-
-//! The server the way it is written in a canonical URI.
-string UriServer(bool ipv6, const string &host, uint16_t port) {
-	return "quack:" + UriHost(ipv6, host) + ":" + std::to_string(port);
 }
 
 } // namespace
@@ -178,7 +165,7 @@ string QuackAddress::HttpEndpoint(bool ssl) const {
 }
 
 string QuackAddress::ToString() const {
-	return UriServer(ipv6, host, port) + prefix;
+	return "quack:" + UriHost(ipv6, host) + ":" + std::to_string(port) + prefix;
 }
 
 QuackScope::QuackScope(const string &scope_p) : canonical(ALL_SERVERS) {
@@ -188,24 +175,17 @@ QuackScope::QuackScope(const string &scope_p) : canonical(ALL_SERVERS) {
 		return;
 	}
 	auto parsed = ParseUri(scope_p);
-	if (!parsed.port && parsed.prefix.empty()) {
-		canonical += UriHost(parsed.ipv6, parsed.host);
-		return;
+	canonical += UriHost(parsed.ipv6, parsed.host);
+	// a prefix belongs to one server, so it brings the port with it
+	if (parsed.port || !parsed.prefix.empty()) {
+		canonical += ":" + std::to_string(parsed.port.value_or(QuackAddress::DEFAULT_PORT)) + parsed.prefix;
 	}
-	canonical = UriServer(parsed.ipv6, parsed.host, parsed.port.value_or(QuackAddress::DEFAULT_PORT)) + parsed.prefix;
 }
 
-QuackScope QuackScope::Endpoint(const QuackAddress &address) {
-	return QuackScope(address.ToString());
-}
-
-QuackScope QuackScope::Server(const QuackAddress &address) {
-	// not address.ToString(): that names the prefix as well
-	return QuackScope(UriServer(address.IPv6(), address.Host(), address.Port()));
-}
-
-QuackScope QuackScope::Host(const QuackAddress &address) {
-	return QuackScope(ALL_SERVERS + UriHost(address.IPv6(), address.Host()));
+vector<QuackScope> QuackScope::Covering(const QuackAddress &address) {
+	auto host = ALL_SERVERS + UriHost(address.IPv6(), address.Host());
+	auto server = host + ":" + std::to_string(address.Port());
+	return {QuackScope(server + address.Prefix()), QuackScope(server), QuackScope(host), QuackScope(ALL_SERVERS)};
 }
 
 optional<QuackAddress> QuackScope::Address() const {

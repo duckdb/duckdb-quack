@@ -323,67 +323,16 @@ Invalid hostname "local host"
 
 # --- the path is made of segments of unreserved characters: nothing that is encoded or rewritten on the way ---
 
-statement error
-select unnest(quack_uri_parser('quack:localhost//', true));
-----
-Invalid path "//"
+foreach path // /a//b /a/../b /./a /a/.. /a?x=1 /a#x /a%20b /a:b /a(.*) /a\b /é
 
 statement error
-select unnest(quack_uri_parser('quack:localhost/a//b', true));
+select unnest(quack_uri_parser('quack:localhost{path}', true));
 ----
-Invalid path "/a//b"
+Invalid path
 
-statement error
-select unnest(quack_uri_parser('quack:localhost/a/../b', true));
-----
-Invalid path "/a/../b"
-
-statement error
-select unnest(quack_uri_parser('quack:localhost/./a', true));
-----
-Invalid path "/./a"
-
-statement error
-select unnest(quack_uri_parser('quack:localhost/a/..', true));
-----
-Invalid path "/a/.."
-
-statement error
-select unnest(quack_uri_parser('quack:localhost/a?x=1', true));
-----
-Invalid path "/a?x=1"
-
-statement error
-select unnest(quack_uri_parser('quack:localhost/a#x', true));
-----
-Invalid path "/a#x"
+endloop
 
 statement error
 select unnest(quack_uri_parser('quack:localhost/a b', true));
 ----
 Invalid path "/a b"
-
-statement error
-select unnest(quack_uri_parser('quack:localhost/a%20b', true));
-----
-Invalid path "/a%20b"
-
-statement error
-select unnest(quack_uri_parser('quack:localhost/a:b', true));
-----
-Invalid path "/a:b"
-
-statement error
-select unnest(quack_uri_parser('quack:localhost/a(.*)', true));
-----
-Invalid path "/a(.*)"
-
-statement error
-select unnest(quack_uri_parser('quack:localhost/a\b', true));
-----
-Invalid path "/a\b"
-
-statement error
-select unnest(quack_uri_parser('quack:localhost/é', true));
-----
-Invalid path "/é"

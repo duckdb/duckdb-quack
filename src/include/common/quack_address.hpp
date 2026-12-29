@@ -10,6 +10,7 @@
 
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/string.hpp"
+#include "duckdb/common/vector.hpp"
 #include <cstdint>
 
 namespace duckdb {
@@ -82,13 +83,9 @@ public:
 
 public:
 	explicit QuackScope(const string &scope);
-	//! The most specific scope that covers this address: this prefix of its server and no other prefix, or the
-	//! server if the address has no prefix.
-	static QuackScope Endpoint(const QuackAddress &address);
-	//! The scope that covers the server at this address and no other, whatever the prefix.
-	static QuackScope Server(const QuackAddress &address);
-	//! The scope that covers every port of the host of this address.
-	static QuackScope Host(const QuackAddress &address);
+	//! The scopes that cover this address, from the most to the least specific: its prefix, its server (whatever the
+	//! prefix), its host (whatever the port) and every server.
+	static vector<QuackScope> Covering(const QuackAddress &address);
 
 public:
 	//! The address the scope leads to: none if it covers every server, the default port if it names no port.
