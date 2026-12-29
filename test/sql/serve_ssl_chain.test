@@ -46,8 +46,9 @@ from quack_query(getvariable('srv').uri, 'select 42', token => 'ssltoken', disab
 ----
 42
 
-# A result of several batches is fetched over more connections, opened for this query. The setting above is one
-# of this session, and every one of them has to trust the root by it.
+# A result of many batches is fetched over more connections, opened for this query. The setting above is one
+# of this session, and every one of them has to trust the root by it. 300000 rows do not test that: they all come
+# with the first response, so nothing is fetched.
 statement ok
 SET GLOBAL quack_target_batch_bytes = 65536;
 
@@ -55,9 +56,9 @@ statement ok
 SET GLOBAL quack_prepare_inline_rows = 1;
 
 query II
-select count(*), sum(i) from quack_query(getvariable('srv').uri, 'select range as i from range(300000)', token => 'ssltoken', disable_ssl => false);
+select count(*), sum(i) from quack_query(getvariable('srv').uri, 'select range as i from range(5000000)', token => 'ssltoken', disable_ssl => false);
 ----
-300000	44999850000
+5000000	12499997500000
 
 statement ok
 RESET GLOBAL quack_target_batch_bytes;
