@@ -17,7 +17,7 @@ namespace duckdb {
 QuackPinnedTransport::QuackPinnedTransport(DatabaseInstance &db_p, const QuackClientEndpoint &endpoint_p)
     : db(db_p), endpoint(endpoint_p) {
 	D_ASSERT(endpoint.Ssl() && !endpoint.SslFingerprint().empty());
-	https_client = make_uniq<duckdb_httplib_openssl::Client>(endpoint.HttpUrl());
+	https_client = make_uniq<duckdb_httplib_openssl::Client>(endpoint.HttpOrigin());
 	// The pin is the whole trust decision: accept exactly the certificate with this fingerprint, reject
 	// anything else. Accepting here also skips the CA and hostname checks, which a self-signed
 	// certificate cannot pass anyway.
@@ -96,7 +96,7 @@ string QuackPinnedTransport::Post(const QuackTransportRequest &request) {
 		if (error == duckdb_httplib_openssl::Error::SSLServerVerification) {
 			throw IOException("Failed to send message: the certificate presented by %s does not match the pinned "
 			                  "ssl_fingerprint",
-			                  endpoint.HttpUrl());
+			                  endpoint.HttpOrigin());
 		}
 		throw IOException("Failed to send message: %s error for HTTP POST to '%s'",
 		                  duckdb_httplib_openssl::to_string(error), request_url);

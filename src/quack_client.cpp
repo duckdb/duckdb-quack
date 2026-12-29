@@ -78,9 +78,9 @@ void QuackClient::LogRequest(Logger &logger, const QuackMessage &request, const 
 		error = response.Cast<ErrorResponse>().ErrorMessage();
 	}
 	// client_id_hash and client_address are server-side fields, so they are empty here.
-	auto msg = QuackLogType::ConstructLogMessage(request.Type(), request.ConnectionId(), string(),
-	                                             request.ClientQueryId(), request.LoggableQuery(), endpoint.HttpUrl(),
-	                                             duration_ms, response.Type(), error, string());
+	auto msg = QuackLogType::ConstructLogMessage(
+	    request.Type(), request.ConnectionId(), string(), request.ClientQueryId(), request.LoggableQuery(),
+	    endpoint.HttpEndpoint(), duration_ms, response.Type(), error, string());
 	logger.WriteLog(QuackLogType::NAME, QuackLogType::LEVEL, msg);
 }
 

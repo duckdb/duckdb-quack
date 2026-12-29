@@ -40,14 +40,14 @@ unique_ptr<SecretEntry> FindByScope(ClientContext &context, const QuackScope &sc
 	return nullptr;
 }
 
-//! The secret that was named, else the one with the most specific scope that covers the server at `address`.
-//! Returns nullptr when there is no such secret, which is only possible without a name.
+//! The secret that was named, else the one with the most specific scope that covers `address`. Returns nullptr
+//! when there is no such secret, which is only possible without a name.
 unique_ptr<SecretEntry> Find(ClientContext &context, optional_ptr<const Value> secret_name,
                              const QuackAddress &address) {
 	if (!secret_name) {
 		// from the most to the least specific scope
-		for (auto &scope :
-		     {QuackScope::Server(address), QuackScope::Host(address), QuackScope(QuackScope::ALL_SERVERS)}) {
+		for (auto &scope : {QuackScope::Endpoint(address), QuackScope::Server(address), QuackScope::Host(address),
+		                    QuackScope(QuackScope::ALL_SERVERS)}) {
 			if (auto secret = FindByScope(context, scope)) {
 				return secret;
 			}

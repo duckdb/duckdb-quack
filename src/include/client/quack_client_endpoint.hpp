@@ -71,17 +71,17 @@ public:
 	const case_insensitive_map_t<string> &ExtraHttpHeaders() const {
 		return extra_http_headers;
 	}
-	//! The URL of the server, e.g. `https://localhost:9494`.
-	string HttpUrl() const {
-		return address.HttpUrl(ssl);
+	//! What a connection is opened to, e.g. `https://localhost:9494`.
+	string HttpOrigin() const {
+		return address.HttpOrigin(ssl);
 	}
-	//! The HTTP path the requests are sent to.
+	//! The HTTP path the requests are sent to, e.g. `/duckdb/quack`.
 	string Path() const {
-		return "/quack";
+		return address.EndpointPath();
 	}
-	//! The URL the requests are sent to, e.g. `https://localhost:9494/quack`.
+	//! The URL the requests are sent to, e.g. `https://localhost:9494/duckdb/quack`.
 	string HttpEndpoint() const {
-		return HttpUrl() + Path();
+		return address.HttpEndpoint(ssl);
 	}
 
 private:

@@ -93,8 +93,45 @@ there is none, the only `quack` secret there is. A path given explicitly always 
 the scope of the secret, and a secret scoped to nothing more specific than `quack:` leaves the
 default host in place.
 
-A scope is `quack:` (every server, the default), `quack:host` (every port of that host) or
-`quack:host:port` (one server).
+A scope is `quack:` (every server, the default), `quack:host` (every port of that host),
+`quack:host:port` (one server, whatever the prefix) or `quack:host:port/prefix` (one path prefix of one
+server, see below). Of the secrets that cover an address, the one with the most specific scope is used.
+
+### Path prefixes
+
+A Quack URI can end in a path. It is a prefix: the server is found below it, and Quack adds the
+endpoint itself. `quack:example.com:443/duckdb` sends its requests to
+`https://example.com:443/duckdb/quack`.
+
+This is for a reverse proxy that routes by path, for example to put several Quack servers behind one
+host name:
+
+```sql
+CREATE SECRET tenant_a (TYPE quack, TOKEN 'token_a', SCOPE 'quack:example.com:443/tenant-a');
+CREATE SECRET tenant_b (TYPE quack, TOKEN 'token_b', SCOPE 'quack:example.com:443/tenant-b');
+ATTACH 'quack:example.com:443/tenant-a' AS a;
+ATTACH 'quack:example.com:443/tenant-b' AS b;
+```
+
+What the server needs depends on what the proxy does with the prefix:
+
+- The proxy removes it, so that `/tenant-a/quack` arrives as `/quack`. The server needs nothing:
+
+  ```sql
+  CALL quack_serve('quack:localhost:9494', token = 'token_a');
+  ```
+
+- The proxy passes the path on as it is. The server is then given the same prefix, and answers below
+  it and nowhere else:
+
+  ```sql
+  CALL quack_serve('quack:localhost:9494/tenant-a', token = 'token_a');
+  ```
+
+A prefix is made of segments of letters, digits, `-`, `.`, `_` and `~`, separated by `/`. It is
+case-sensitive, and a trailing `/` makes no difference. The prefix is part of the URI a server is
+known by: it is shown in `listen_uri` and `listen_url`, and `quack_stop` takes it. A port has one
+server, whatever the prefix.
 
 We can also copy data from client to server:
 

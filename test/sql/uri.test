@@ -6,94 +6,151 @@ require quack
 
 require httpfs
 
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack:localhost', true));
 ----
-localhost	9494	false	true	https://localhost:9494
+localhost	9494	false	true	https://localhost:9494	(empty)	https://localhost:9494/quack
 
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack:localhost', false));
 ----
-localhost	9494	false	false	http://localhost:9494
+localhost	9494	false	false	http://localhost:9494	(empty)	http://localhost:9494/quack
 
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack://localhost', true));
 ----
-localhost	9494	false	true	https://localhost:9494
+localhost	9494	false	true	https://localhost:9494	(empty)	https://localhost:9494/quack
 
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack:localhost:1234', true));
 ----
-localhost	1234	false	true	https://localhost:1234
+localhost	1234	false	true	https://localhost:1234	(empty)	https://localhost:1234/quack
 
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack:otherhost', true));
 ----
-otherhost	9494	false	true	https://otherhost:9494
+otherhost	9494	false	true	https://otherhost:9494	(empty)	https://otherhost:9494/quack
 
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack:127.0.0.1', true));
 ----
-127.0.0.1	9494	false	true	https://127.0.0.1:9494
+127.0.0.1	9494	false	true	https://127.0.0.1:9494	(empty)	https://127.0.0.1:9494/quack
 
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack:127.0.0.1:1234', true));
 ----
-127.0.0.1	1234	false	true	https://127.0.0.1:1234
+127.0.0.1	1234	false	true	https://127.0.0.1:1234	(empty)	https://127.0.0.1:1234/quack
 
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack:[::1]', true));
 ----
-::1	9494	true	true	https://[::1]:9494
+::1	9494	true	true	https://[::1]:9494	(empty)	https://[::1]:9494/quack
 
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack:[::1]:1234', true));
 ----
-::1	1234	true	true	https://[::1]:1234
+::1	1234	true	true	https://[::1]:1234	(empty)	https://[::1]:1234/quack
 
 # hostnames containing the substring "quack" — must not be mangled by scheme stripping
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack://ilum-quack:9494', false));
 ----
-ilum-quack	9494	false	false	http://ilum-quack:9494
+ilum-quack	9494	false	false	http://ilum-quack:9494	(empty)	http://ilum-quack:9494/quack
 
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack:ilum-quack:9494', false));
 ----
-ilum-quack	9494	false	false	http://ilum-quack:9494
+ilum-quack	9494	false	false	http://ilum-quack:9494	(empty)	http://ilum-quack:9494/quack
 
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack://quack:9494', false));
 ----
-quack	9494	false	false	http://quack:9494
+quack	9494	false	false	http://quack:9494	(empty)	http://quack:9494/quack
 
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack://my-quack-host:9494', false));
 ----
-my-quack-host	9494	false	false	http://my-quack-host:9494
+my-quack-host	9494	false	false	http://my-quack-host:9494	(empty)	http://my-quack-host:9494/quack
 
 
 # the scheme and the host are case-insensitive, and whitespace around the URI is ignored
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('  QUACK://LocalHost:1234  ', false));
 ----
-localhost	1234	false	false	http://localhost:1234
+localhost	1234	false	false	http://localhost:1234	(empty)	http://localhost:1234/quack
 
 # the port: any number of digits, as long as the value fits
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack:localhost:0', false));
 ----
-localhost	0	false	false	http://localhost:0
+localhost	0	false	false	http://localhost:0	(empty)	http://localhost:0/quack
 
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack:localhost:65535', false));
 ----
-localhost	65535	false	false	http://localhost:65535
+localhost	65535	false	false	http://localhost:65535	(empty)	http://localhost:65535/quack
 
-query IIIII
+query IIIIIII
 select unnest(quack_uri_parser('quack:localhost:009494', false));
 ----
-localhost	9494	false	false	http://localhost:9494
+localhost	9494	false	false	http://localhost:9494	(empty)	http://localhost:9494/quack
+
+# --- a path is a prefix: what the server offers is below it, `quack` being the endpoint of the messages ---
+
+query IIIIIII
+select unnest(quack_uri_parser('quack:localhost/duckdb', false));
+----
+localhost	9494	false	false	http://localhost:9494/duckdb	/duckdb	http://localhost:9494/duckdb/quack
+
+query IIIIIII
+select unnest(quack_uri_parser('quack://127.0.0.1:1234/duckdb', true));
+----
+127.0.0.1	1234	false	true	https://127.0.0.1:1234/duckdb	/duckdb	https://127.0.0.1:1234/duckdb/quack
+
+query IIIIIII
+select unnest(quack_uri_parser('quack:[::1]/duckdb', true));
+----
+::1	9494	true	true	https://[::1]:9494/duckdb	/duckdb	https://[::1]:9494/duckdb/quack
+
+query IIIIIII
+select unnest(quack_uri_parser('quack:[::1]:1234/duckdb', true));
+----
+::1	1234	true	true	https://[::1]:1234/duckdb	/duckdb	https://[::1]:1234/duckdb/quack
+
+# several segments, and every character a segment can be made of
+query IIIIIII
+select unnest(quack_uri_parser('quack:localhost:1234/api/v1.0/Duck-db_x~y', false));
+----
+localhost	1234	false	false	http://localhost:1234/api/v1.0/Duck-db_x~y	/api/v1.0/Duck-db_x~y	http://localhost:1234/api/v1.0/Duck-db_x~y/quack
+
+# a dot is a character like any other, as long as the segment is not `.` or `..`
+query IIIIIII
+select unnest(quack_uri_parser('quack:localhost/.well-known/a..b/.../..c/d..', false));
+----
+localhost	9494	false	false	http://localhost:9494/.well-known/a..b/.../..c/d..	/.well-known/a..b/.../..c/d..	http://localhost:9494/.well-known/a..b/.../..c/d../quack
+
+# the path is case-sensitive, unlike the scheme and the host
+query IIIIIII
+select unnest(quack_uri_parser('  QUACK://LocalHost:1234/DuckDB  ', false));
+----
+localhost	1234	false	false	http://localhost:1234/DuckDB	/DuckDB	http://localhost:1234/DuckDB/quack
+
+# a trailing slash makes no difference, with or without a prefix
+query IIIIIII
+select unnest(quack_uri_parser('quack:localhost/duckdb/', false));
+----
+localhost	9494	false	false	http://localhost:9494/duckdb	/duckdb	http://localhost:9494/duckdb/quack
+
+query IIIIIII
+select unnest(quack_uri_parser('quack://localhost/', false));
+----
+localhost	9494	false	false	http://localhost:9494	(empty)	http://localhost:9494/quack
+
+# `/quack` is a prefix like any other, and not another way to write the endpoint
+query IIIIIII
+select unnest(quack_uri_parser('quack:localhost/quack', false));
+----
+localhost	9494	false	false	http://localhost:9494/quack	/quack	http://localhost:9494/quack/quack
 
 
 #failure cases
@@ -176,9 +233,14 @@ select unnest(quack_uri_parser('quack:localhost:0x50', true));
 Invalid Port "0x50"
 
 statement error
-select unnest(quack_uri_parser('quack:localhost:9494/x', true));
+select unnest(quack_uri_parser('quack:localhost:/x', true));
 ----
-Invalid Port "9494/x"
+Invalid Port ""
+
+statement error
+select unnest(quack_uri_parser('quack:localhost:80x/duckdb', true));
+----
+Invalid Port "80x"
 
 statement error
 select unnest(quack_uri_parser('quack:[::1]:1:2', true));
@@ -202,7 +264,12 @@ select unnest(quack_uri_parser('quack:[::1]]', true));
 ----
 unexpected "]" after the host
 
-# --- the host is a name or an address: no path, query, fragment, user or whitespace ---
+statement error
+select unnest(quack_uri_parser('quack:[::1]x/duckdb', true));
+----
+unexpected "x" after the host
+
+# --- the host is a name or an address: no query, fragment, user or whitespace ---
 
 statement error
 select unnest(quack_uri_parser('quack::9494', true));
@@ -215,19 +282,14 @@ select unnest(quack_uri_parser('quack:[]:9494', true));
 Missing hostname
 
 statement error
-select unnest(quack_uri_parser('quack:localhost/x', true));
+select unnest(quack_uri_parser('quack:/duckdb', true));
 ----
-Invalid hostname "localhost/x"
-
-statement error
-select unnest(quack_uri_parser('quack://localhost/', true));
-----
-Invalid hostname "localhost/"
+Missing hostname
 
 statement error
 select unnest(quack_uri_parser('quack:///localhost', true));
 ----
-Invalid hostname "/localhost"
+Missing hostname
 
 statement error
 select unnest(quack_uri_parser('quack:localhost?x=1', true));
@@ -258,3 +320,70 @@ statement error
 select unnest(quack_uri_parser('quack:[local host]:9494', true));
 ----
 Invalid hostname "local host"
+
+# --- the path is made of segments of unreserved characters: nothing that is encoded or rewritten on the way ---
+
+statement error
+select unnest(quack_uri_parser('quack:localhost//', true));
+----
+Invalid path "//"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost/a//b', true));
+----
+Invalid path "/a//b"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost/a/../b', true));
+----
+Invalid path "/a/../b"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost/./a', true));
+----
+Invalid path "/./a"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost/a/..', true));
+----
+Invalid path "/a/.."
+
+statement error
+select unnest(quack_uri_parser('quack:localhost/a?x=1', true));
+----
+Invalid path "/a?x=1"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost/a#x', true));
+----
+Invalid path "/a#x"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost/a b', true));
+----
+Invalid path "/a b"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost/a%20b', true));
+----
+Invalid path "/a%20b"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost/a:b', true));
+----
+Invalid path "/a:b"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost/a(.*)', true));
+----
+Invalid path "/a(.*)"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost/a\b', true));
+----
+Invalid path "/a\b"
+
+statement error
+select unnest(quack_uri_parser('quack:localhost/é', true));
+----
+Invalid path "/é"

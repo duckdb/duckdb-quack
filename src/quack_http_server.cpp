@@ -236,21 +236,37 @@ HttpQuackServer::HttpQuackServer(ClientContext &context_p, const QuackListenOpti
 	server->set_keep_alive_timeout(NumericCast<time_t>(keep_alive_timeout));
 	server->set_tcp_nodelay(true);
 
-	server->Get("/", [=](const duckdb_httplib_openssl::Request &, duckdb_httplib_openssl::Response &res) {
+	// httplib reads a route as a pattern, and a prefix can hold characters that mean something in one. So every
+	// path is routed to the handlers below, each of which answers on its own path and on no other.
+	static constexpr const char *ANY_PATH = ".*";
+
+	server->Get(ANY_PATH, [&](const duckdb_httplib_openssl::Request &req, duckdb_httplib_openssl::Response &res) {
+		if (req.path != address.Prefix() && req.path != address.Prefix() + "/") {
+			res.status = duckdb_httplib_openssl::StatusCode::NotFound_404;
+			return;
+		}
 		res.set_content("This is a DuckDB Quack RPC endpoint. Use ATTACH 'quack:...' to connect here.\n", "text/plain");
 	});
 
 	// TODO: this is very liberal, and there might be reasonable cases to restrict to trusted domains (note, this is
 	// only relevant from within a Web browser, since other actors can just ignore the CORS convention
-	server->Options("/quack", [](const duckdb_httplib_openssl::Request &, duckdb_httplib_openssl::Response &res) {
+	server->Options(ANY_PATH, [&](const duckdb_httplib_openssl::Request &req, duckdb_httplib_openssl::Response &res) {
+		if (req.path != address.EndpointPath()) {
+			res.status = duckdb_httplib_openssl::StatusCode::NotFound_404;
+			return;
+		}
 		res.set_header("Access-Control-Allow-Origin", "*");
 		res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
 		res.set_header("Access-Control-Allow-Headers", "*");
 		res.status = 204;
 	});
 
-	server->Post("/quack", [&](const duckdb_httplib_openssl::Request &req, duckdb_httplib_openssl::Response &res,
+	server->Post(ANY_PATH, [&](const duckdb_httplib_openssl::Request &req, duckdb_httplib_openssl::Response &res,
 	                           const duckdb_httplib_openssl::ContentReader &content_reader) {
+		if (req.path != address.EndpointPath()) {
+			res.status = duckdb_httplib_openssl::StatusCode::NotFound_404;
+			return;
+		}
 		res.set_header("Access-Control-Allow-Origin", "*");
 		MemoryStream stream;
 		content_reader([&](const char *data, size_t data_length) {
@@ -277,7 +293,7 @@ HttpQuackServer::HttpQuackServer(ClientContext &context_p, const QuackListenOpti
 		}
 	});
 
-	auto listen_url = address.HttpUrl(TlsEnabled());
+	auto listen_url = address.HttpOrigin(TlsEnabled());
 	if (!server->is_valid()) {
 		throw IOException("Failed to instantiate DuckDB server at %s / %s", address.ToString(), listen_url);
 	}

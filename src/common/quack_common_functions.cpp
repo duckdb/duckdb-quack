@@ -25,7 +25,9 @@ void UriParser(const DataChunk &args, ExpressionState &, Vector &result) {
 	                                  {"port", Value::USMALLINT(address.Port())},
 	                                  {"ipv6", Value::BOOLEAN(address.IPv6())},
 	                                  {"ssl", Value::BOOLEAN(ssl)},
-	                                  {"url", Value(address.HttpUrl(ssl))}}));
+	                                  {"url", Value(address.HttpUrl(ssl))},
+	                                  {"prefix", Value(address.Prefix())},
+	                                  {"endpoint", Value(address.HttpEndpoint(ssl))}}));
 	result.SetVectorType(VectorType::CONSTANT_VECTOR);
 }
 
@@ -60,7 +62,9 @@ ScalarFunction ParseUriFunction() {
 	                                             {"port", LogicalType::USMALLINT},
 	                                             {"ipv6", LogicalType::BOOLEAN},
 	                                             {"ssl", LogicalType::BOOLEAN},
-	                                             {"url", LogicalType::VARCHAR}}),
+	                                             {"url", LogicalType::VARCHAR},
+	                                             {"prefix", LogicalType::VARCHAR},
+	                                             {"endpoint", LogicalType::VARCHAR}}),
 	                        UriParser);
 	function.SetFallible();
 	return function;
