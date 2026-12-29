@@ -1,0 +1,61 @@
+# name: test/sql/cancel_slow_statement.test_slow
+# description: quack_cancel waits for a statement that does not stop at once
+# group: [sql]
+
+include test/template/quack_setup.test_template
+
+# A second server, for a statement that an interrupt cannot stop: it waits for the answer of this one.
+statement ok quack_db:quack_server_con
+set variable slow_uri = (select concat('''', listen_uri, '''') from quack_serve('{QUACK_SERVER}:0', token='asdf'));
+
+set variable slow_server <variable:quack_server_con:slow_uri>
+
+statement ok
+ATTACH {server} AS remote (TOKEN 'asdf');
+
+statement ok
+ATTACH {server} AS remote2 (TOKEN 'asdf');
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement error
+FROM quack_query_by_name('remote', $$FROM quack_query({slow_server}, 'SELECT sleep_ms(9000)', token='asdf')$$);
+----
+Interrupt
+
+# wait for the statement to run
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(1000);
+
+onlyif threadid=1
+statement ok
+SET VARIABLE conn_id = quack_connection_id('remote');
+
+# The server answers when the statement has stopped. That takes longer than QuackClient::CONTROL_TIMEOUT_SECONDS,
+# and it is not a failure.
+onlyif threadid=1
+query I
+SELECT cancelled FROM quack_cancel('remote2', getvariable('conn_id'));
+----
+true
+
+endloop
+
+# the session is still there
+query I
+FROM quack_query_by_name('remote', 'SELECT 42');
+----
+42
+
+statement ok
+DETACH remote;
+
+statement ok
+DETACH remote2;
+
+statement ok quack_db:quack_server_con
+call quack_stop({slow_server});
+
+include test/template/quack_teardown.test_template

@@ -24,7 +24,8 @@ void QuackClientConnection::CancelQuery(hugeint_t query_uuid) {
 	}
 	// get a cached client, if any
 	auto &client = cached_clients.back();
-	auto cancel = QuackClient::Encode(nullptr, make_uniq<CancelRequestMessage>(connection_id, query_uuid));
+	auto cancel = QuackClient::Encode(nullptr, make_uniq<CancelRequestMessage>(connection_id, query_uuid),
+	                                  QuackClient::CONTROL_TIMEOUT_SECONDS);
 	Request<SuccessResponse>(*client, cancel, nullptr);
 }
 
@@ -48,7 +49,8 @@ optional_idx QuackActiveClientQueryId(ClientContext &context) {
 	return optional_idx(raw_query_id);
 }
 
-QuackEncodedRequest QuackClient::Encode(optional_ptr<ClientContext> context, unique_ptr<QuackMessage> message) {
+QuackEncodedRequest QuackClient::Encode(optional_ptr<ClientContext> context, unique_ptr<QuackMessage> message,
+                                        idx_t timeout_seconds) {
 	D_ASSERT(message);
 	if (context) {
 		// Inject client_query_id from the active query so client and server logs correlate.
@@ -62,6 +64,7 @@ QuackEncodedRequest QuackClient::Encode(optional_ptr<ClientContext> context, uni
 	message->ToMemoryStream(*result.payload);
 	result.body_size = result.payload->GetPosition();
 	result.message = std::move(message);
+	result.timeout_seconds = timeout_seconds;
 	return result;
 }
 
@@ -81,28 +84,13 @@ void QuackClient::LogRequest(Logger &logger, const QuackMessage &request, const 
 	logger.WriteLog(QuackLogType::NAME, QuackLogType::LEVEL, msg);
 }
 
-//! How long a request of this type waits for the server, see the constants in QuackClient.
-static idx_t ResponseTimeout(MessageType request_type) {
-	switch (request_type) {
-	case MessageType::HEARTBEAT_REQUEST:
-	case MessageType::CANCEL_REQUEST:
-		return QuackClient::CONTROL_TIMEOUT_SECONDS;
-	case MessageType::CONNECTION_REQUEST:
-		return QuackClient::CONNECTION_TIMEOUT_SECONDS;
-	case MessageType::DISCONNECT_MESSAGE:
-		return QuackClient::TEARDOWN_TIMEOUT_SECONDS;
-	default:
-		return QuackClient::REQUEST_TIMEOUT_SECONDS;
-	}
-}
-
 unique_ptr<QuackMessage> QuackClient::Exchange(const QuackEncodedRequest &request, const shared_ptr<Logger> &logger) {
 	D_ASSERT(request.message && request.payload);
 	auto &message = *request.message;
 	auto data = request.payload->GetData() + request.body_start;
 
 	auto start_time = QuackNowMillis();
-	auto response_body = transport->Post({data, request.body_size, logger, ResponseTimeout(message.Type())});
+	auto response_body = transport->Post({data, request.body_size, logger, request.timeout_seconds});
 	auto duration_ms = QuackNowMillis() - start_time;
 
 	MemoryStream read_stream((data_ptr_t)response_body.data(), response_body.size());
@@ -141,7 +129,8 @@ QuackClientConnection::~QuackClientConnection() {
 		try {
 			auto &client = cached_clients.back();
 			// Best effort: a server that is gone does not hold this up, see TEARDOWN_TIMEOUT_SECONDS.
-			auto disconnect = QuackClient::Encode(nullptr, make_uniq<DisconnectMessage>(connection_id));
+			auto disconnect = QuackClient::Encode(nullptr, make_uniq<DisconnectMessage>(connection_id),
+			                                      QuackClient::TEARDOWN_TIMEOUT_SECONDS);
 			Request<SuccessResponse>(*client, disconnect, nullptr);
 		} catch (...) {
 		}
@@ -156,7 +145,8 @@ void QuackClientConnection::StartHeartbeat() {
 
 //! A failed attempt is not terminal: the worker swallows the throw and retries next interval.
 void QuackClientConnection::SendHeartbeat() {
-	auto request = QuackClient::Encode(nullptr, make_uniq<HeartbeatRequestMessage>(connection_id));
+	auto request = QuackClient::Encode(nullptr, make_uniq<HeartbeatRequestMessage>(connection_id),
+	                                   QuackClient::CONTROL_TIMEOUT_SECONDS);
 	Request<SuccessResponse>(*heartbeat_client, request, nullptr);
 }
 
@@ -225,7 +215,8 @@ shared_ptr<QuackClientConnection> QuackClientConnection::Connect(ClientContext &
 
 	// submit the connection request
 	auto connection_request = QuackClient::Encode(
-	    context, make_uniq<ConnectionRequestMessage>(token, std::move(client_id), heartbeat_timeout_seconds));
+	    context, make_uniq<ConnectionRequestMessage>(token, std::move(client_id), heartbeat_timeout_seconds),
+	    QuackClient::CONNECTION_TIMEOUT_SECONDS);
 	auto connection_request_response = ExpectResponse<ConnectionResponseMessage>(
 	    client->Exchange(connection_request, context.GetContext().GetLoggerPtr()));
 	// Validate the server's selected protocol version before trusting the connection (client speaks QUACK_VERSION).

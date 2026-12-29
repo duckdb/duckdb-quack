@@ -14,20 +14,10 @@ namespace duckdb {
 class QuackClientConnection;
 class QuackLeasedClient;
 class QuackTransport;
+struct QuackEncodedRequest;
 
 //! The active query's id, for log correlation. Invalid when no query runs (e.g. transaction start).
 optional_idx QuackActiveClientQueryId(ClientContext &context);
-
-//! A request that is serialized before it is sent: built on a thread that has a context, sent from one that has
-//! none. Nothing changes it after that, so sending it again sends the same bytes.
-struct QuackEncodedRequest {
-	//! What the bytes say. Its type decides the deadline, and it is what the Quack log shows. Not serialized again.
-	shared_ptr<const QuackMessage> message;
-	shared_ptr<MemoryStream> payload;
-	//! Where the request starts in the payload, and how long it is.
-	idx_t body_start = 0;
-	idx_t body_size = 0;
-};
 
 //! Exchanges Quack messages with one endpoint, over one transport, one at a time. How the bytes travel is the
 //! transport's business (see QuackTransport). What an answer means for the session, and for the query that asked,
@@ -37,18 +27,20 @@ struct QuackEncodedRequest {
 //! client, or the connection for a client in the pool, which it uses with its lock held or in its destructor.
 class QuackClient {
 public:
-	//! How long a request waits for the server depends on what it asks for, see ResponseTimeout in
-	//! quack_client.cpp.
+	//! How long a request waits for the server is up to who sends it: the same message can be worth waiting for
+	//! in one place and not in another.
 	//!
-	//! A statement, a fetch and a batch of data wait this long, because a server that is still computing or
-	//! that holds a sender back sends nothing. Nothing else bounds them: a failed heartbeat does not abort a
-	//! request that is waiting, so against a server that is gone they wait this long too.
+	//! The default. A statement, a fetch and a batch of data wait this long, because a server that is still
+	//! computing or that holds a sender back sends nothing. So does a cancel that a user asks for: the server
+	//! answers it when the statement has stopped, and not every statement stops at once. Nothing else bounds
+	//! them: a failed heartbeat does not abort a request that is waiting, so against a server that is gone they
+	//! wait this long too.
 	static constexpr idx_t REQUEST_TIMEOUT_SECONDS = 86400;
 	//! The connection request: the server runs its authentication query before it answers.
 	static constexpr idx_t CONNECTION_TIMEOUT_SECONDS = 30;
-	//! A heartbeat and a cancel. The server answers these without running a statement, so a silence means it
-	//! is gone. Both are sent from places that must not wait: the heartbeat thread is joined on DETACH, and
-	//! a cancel is sent from a destructor with the connection locked.
+	//! A heartbeat, and the cancel of a statement that its own client gives up. Both are sent from places that
+	//! must not wait: the heartbeat thread is joined on DETACH, and such a cancel is sent from a destructor. It
+	//! is best effort: when the statement takes longer than this to stop, the server has the cancel all the same.
 	static constexpr idx_t CONTROL_TIMEOUT_SECONDS = 5;
 	//! The final, best-effort DisconnectMessage: a server that is gone must not hold up the destructor.
 	static constexpr idx_t TEARDOWN_TIMEOUT_SECONDS = 2;
@@ -62,8 +54,9 @@ public:
 	static unique_ptr<QuackClient> Create(ClientContext &context, const QuackClientEndpoint &endpoint);
 
 	//! Encode a message, to send it now or later. It gets the client_query_id of the active query of `context`, if
-	//! there is one.
-	static QuackEncodedRequest Encode(optional_ptr<ClientContext> context, unique_ptr<QuackMessage> message);
+	//! there is one. `timeout_seconds` is how long it is going to wait for the server.
+	static QuackEncodedRequest Encode(optional_ptr<ClientContext> context, unique_ptr<QuackMessage> message,
+	                                  idx_t timeout_seconds = REQUEST_TIMEOUT_SECONDS);
 
 	//! Send a request and return the response, also when that is an error of the server. Throws when there is none.
 	//! Needs no context, so an ASYNC-pool thread can call it.
@@ -90,6 +83,19 @@ private:
 	DatabaseInstance &db;
 	QuackClientEndpoint endpoint;
 	unique_ptr<QuackTransport> transport;
+};
+
+//! A request that is serialized before it is sent: built on a thread that has a context, sent from one that has
+//! none. Nothing changes it after that, so sending it again sends the same bytes.
+struct QuackEncodedRequest {
+	//! What the bytes say, for the Quack log. Not serialized again.
+	shared_ptr<const QuackMessage> message;
+	shared_ptr<MemoryStream> payload;
+	//! Where the request starts in the payload, and how long it is.
+	idx_t body_start = 0;
+	idx_t body_size = 0;
+	//! How long it waits for the server, see the constants in QuackClient.
+	idx_t timeout_seconds = QuackClient::REQUEST_TIMEOUT_SECONDS;
 };
 
 //! Gives a leased client back to its connection, and keeps that connection alive until then.
@@ -188,8 +194,9 @@ public:
 
 	//! Send a request and wait for the response. Throws the error if the server answers with one.
 	template <class TARGET>
-	unique_ptr<TARGET> Request(ClientContext &context, unique_ptr<QuackMessage> message) {
-		return Request<TARGET>(QuackClient::Encode(context, std::move(message)));
+	unique_ptr<TARGET> Request(ClientContext &context, unique_ptr<QuackMessage> message,
+	                           idx_t timeout_seconds = QuackClient::REQUEST_TIMEOUT_SECONDS) {
+		return Request<TARGET>(QuackClient::Encode(context, std::move(message), timeout_seconds));
 	}
 	//! The same for a request that is already encoded. Needs no context, so an ASYNC-pool thread can call it.
 	template <class TARGET>

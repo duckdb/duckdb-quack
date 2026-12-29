@@ -135,7 +135,7 @@ public:
 				auto &quack_catalog = table.catalog.Cast<QuackCatalog>();
 				auto client = quack_catalog.GetClientConnection()->Checkout(*live);
 				auto cancel = make_uniq<CancelRequestMessage>(quack_catalog.GetConnectionId(), query_uuid);
-				client.Request<SuccessResponse>(*live, std::move(cancel));
+				client.Request<SuccessResponse>(*live, std::move(cancel), QuackClient::CONTROL_TIMEOUT_SECONDS);
 			}
 		} catch (...) { // NOLINT: best effort
 		}
