@@ -51,25 +51,30 @@ uint16_t ParsePort(const string &input) {
 	return port;
 }
 
-//! The path of a URI as a prefix: without a trailing `/`. It is made of segments of the characters that are never
-//! encoded in a URI (RFC 3986, "unreserved"). Anything else could be encoded, decoded or resolved on the way to the
-//! server (by the HTTP client, a proxy or the server itself), and would then no longer be what was written.
-string ParsePrefix(string path) {
-	auto is_allowed = [](char c) {
-		return StringUtil::CharacterIsAlphaNumeric(c) || StringUtil::Contains("/-._~", c);
+//! Whether a path segment reaches the server as it was written. It does if it is made of the characters that are
+//! never encoded in a URI (RFC 3986, "unreserved"), and is not one that is resolved on the way: `.` or `..`.
+bool IsValidSegment(const string &segment) {
+	auto is_unreserved = [](char c) {
+		return StringUtil::CharacterIsAlphaNumeric(c) || c == '-' || c == '.' || c == '_' || c == '~';
 	};
-	// no segment that is empty, `.` or `..`; the `/` that is added closes the last segment
-	auto segments = path + "/";
-	if (!std::all_of(path.begin(), path.end(), is_allowed) || StringUtil::Contains(path, "//") ||
-	    StringUtil::Contains(segments, "/./") || StringUtil::Contains(segments, "/../")) {
-		throw InvalidInputException("Invalid path \"%s\" - must be made of segments of letters, digits, '-', '.', '_' "
-		                            "and '~', separated by '/'",
-		                            path);
+	return !segment.empty() && segment != "." && segment != ".." &&
+	       std::all_of(segment.begin(), segment.end(), is_unreserved);
+}
+
+//! The path of a URI as a prefix: `/a/b` for both `/a/b` and `/a/b/`, and empty for `/`.
+string ParsePrefix(const string &path) {
+	string prefix;
+	auto remaining = path;
+	while (Take(remaining, "/") && !remaining.empty()) {
+		auto segment = TakeUntil(remaining, '/');
+		if (!IsValidSegment(segment)) {
+			throw InvalidInputException("Invalid path \"%s\" - must be made of segments of letters, digits, '-', '.', "
+			                            "'_' and '~', separated by '/'",
+			                            path);
+		}
+		prefix += "/" + segment;
 	}
-	if (StringUtil::EndsWith(path, "/")) {
-		path.pop_back();
-	}
-	return path;
+	return prefix;
 }
 
 //! A `quack:` URI taken apart.
@@ -111,7 +116,7 @@ ParsedUri ParseUri(const string &uri_p) {
 		throw InvalidInputException("Invalid Quack URI \"%s\": unexpected \"%s\" after the host", uri_p, server);
 	}
 
-	result.prefix = ParsePrefix(std::move(uri));
+	result.prefix = ParsePrefix(uri);
 	return result;
 }
 

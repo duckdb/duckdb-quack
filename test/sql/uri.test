@@ -323,7 +323,7 @@ Invalid hostname "local host"
 
 # --- the path is made of segments of unreserved characters: nothing that is encoded or rewritten on the way ---
 
-foreach path // /a//b /a/../b /./a /a/.. /a?x=1 /a#x /a%20b /a:b /a(.*) /a\b /é
+foreach path // /a// /a//b /a/../b /./a /a/.. /a?x=1 /a#x /a%20b /a:b /a(.*) /a\b /é
 
 statement error
 select unnest(quack_uri_parser('quack:localhost{path}', true));
