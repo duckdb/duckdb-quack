@@ -25,6 +25,41 @@ SELECT * FROM quack_query({server}, 'SELECT CASE WHEN i >= 150000 THEN error(''l
 ----
 late boom
 
+# The first fetch fails while the client is still sending others: a large read-ahead makes that take long enough, and
+# with one thread the server always fails after the first batch. The statement has to wait for the fetches that run.
+# Otherwise they use a scan that is gone, and its session stays open on the server.
+statement ok quack_db:quack_server_con
+SET GLOBAL threads = 1;
+
+statement ok
+SET async_threads=4;
+
+statement ok
+SET quack_fetch_read_ahead=20000;
+
+loop i 0 10
+
+statement error
+SELECT * FROM quack_query({server}, 'SELECT CASE WHEN i >= 20000 THEN error(''early boom'') ELSE i END AS i, pad FROM big', token='asdf');
+----
+early boom
+
+endloop
+
+query I quack_db:quack_server_con
+SELECT count(*) FROM quack_active_connections();
+----
+0
+
+statement ok
+RESET quack_fetch_read_ahead;
+
+statement ok
+RESET async_threads;
+
+statement ok quack_db:quack_server_con
+RESET GLOBAL threads;
+
 statement ok quack_db:quack_server_con
 RESET GLOBAL quack_target_batch_bytes;
 
