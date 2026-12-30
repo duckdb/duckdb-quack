@@ -30,7 +30,8 @@ public:
 	string Post(const QuackTransportRequest &request) override;
 
 private:
-	//! Set what holds for one request only: its logger and its timeout.
+	//! Set what holds for one request only: its logger and its timeout. HTTPParams has no separate timeout for
+	//! opening a connection.
 	void ApplyRequestSettings(const QuackTransportRequest &request);
 
 private:
@@ -42,7 +43,7 @@ private:
 	//! Sent with every request: the content type and the extra HTTP headers of the endpoint.
 	HTTPHeaders headers;
 	//! Persistent keep-alive HTTP client: reused across requests so the TCP connection (and its
-	//! warm congestion window) survives between POSTs; replaced by the retry path on dead sockets.
+	//! warm congestion window) survives between POSTs. Reconnects by itself when the server closed it.
 	unique_ptr<HTTPClient> http_client;
 };
 

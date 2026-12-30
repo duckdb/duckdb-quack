@@ -25,8 +25,8 @@ struct QuackTransportRequest {
 	//! for none (a heartbeat, the teardown).
 	shared_ptr<Logger> logger;
 	//! How long the transport waits for the peer whenever it sends or receives, in seconds. It bounds a
-	//! silence, not the request as a whole. Who sends the message picks it, see QuackClient. Opening a
-	//! connection never takes longer than this; a transport may bound that further.
+	//! silence, not the request as a whole. Who sends the message picks it, see QuackClient. It bounds opening
+	//! a connection as well, which only the pinned transport can bound further.
 	idx_t timeout_seconds;
 };
 
