@@ -1,85 +1,48 @@
-#
-# This workflow calls the main distribution pipeline from DuckDB to build, test and (optionally) release the extension
-#
-name: Main Extension Distribution Pipeline
+name: Windows test timing (temporary)
 on:
-  push:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-  workflow_dispatch:
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.head_ref || '' }}-${{ github.base_ref || '' }}-${{ github.ref != 'refs/heads/main' && github.sha || '' }}
-  cancel-in-progress: true
-
 permissions:
   actions: read
   contents: read
-  packages: read
-
 jobs:
-  prepare:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Prepare
-    runs-on: ${{ github.repository_owner == 'duckdb' && 'namespace-profile-linux-slim' || 'ubuntu-slim' }}
-    outputs:
-      runners: ${{ steps.runners.outputs.runners }}
+  time:
+    name: ${{ matrix.name }}
+    runs-on: namespace-profile-windows-x64
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: '8a86b2b', run: '52775420926' }
+    env:
+      CI_PLATFORM: windows
+      DUCKDB_PLATFORM: windows_amd64
+      DUCKDB_VERSION: v2.1.0-alpha62446
+      CI_SKIP_TESTS: "false"
+      CI_UPLOAD_ALL_EXTENSIONS: "true"
+      CI_EXTENSIONS_TEST_SELECTION: complete
+      CI_BUILD_TYPE: release
+      CI_EXTENSION_NAME: all-extensions
+      CI_EXTENSION_CONFIG_PATHS: '["extension_config.cmake"]'
+      CI_PREBUILT_DUCKDB_SOURCE: staged
+      CI_DUCKDB_TEST_ARTIFACT: duckdb-test-windows-amd64.tar.gz
+      CI_DUCKDB_TEST_PATH: ${{ github.workspace }}/.ci/duckdb-test/windows_amd64
+      CI_EXTENSION_ARTIFACT_DIR: ${{ github.workspace }}/.ci/repository
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Detect runners
-        id: runners
-        uses: duckdb/duckdb-ci/detect-runners@main
-
-  build:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Build extension
-    needs: prepare
-    uses: duckdb/extension-ci-tools/.github/workflows/build.yml@main
-    with:
-      groups: |
-        main:
-          config: extension_config.cmake
-          toolchain: main
-      runners: ${{ needs.prepare.outputs.runners }}
-
-  deploy:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Deploy extension
-    needs: build
-    uses: duckdb/extension-ci-tools/.github/workflows/deploy.yml@main
-    secrets: inherit
-    with:
-      duckdb_version: ${{ needs.build.outputs.duckdb_version }}
-      duckdb_commit: ${{ needs.build.outputs.duckdb_commit }}
-      deploy_extensions: quack
-      deploy_latest: ${{ startsWith(github.ref, 'refs/heads/v') || github.ref == 'refs/heads/main' }}
-      deploy_versioned: ${{ startsWith(github.ref, 'refs/heads/v') || github.ref == 'refs/heads/main' }}
-
-  code-quality-check:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: Code Quality Check
-    uses: duckdb/extension-ci-tools/.github/workflows/_extension_code_quality.yml@main
-    with:
-      ci_tools_version: main
-      extension_name: quack
-      format_checks: 'format'
-
-#  check-protocol-version:
-#    name: Check protocol & QUACK_VERSION
-#    runs-on: ubuntu-latest
-#    if: github.event_name == 'pull_request'
-#    steps:
-#      - uses: actions/checkout@v4
-#        with:
-#          fetch-depth: 0   # need full history to diff against origin/main
-
-#      - name: Compare schema and QUACK_VERSION against main
-#        run: |
-#          git fetch origin main
-#          schema_changed=$(git diff origin/main -- src/include/quack_message.json \
-#            | grep -E '^[+-]' | grep -v '^[+-][+-]' | grep -v '"name"' || true)
-#          version_changed=$(git diff origin/main -- src/include/quack_message.hpp | grep -c "QUACK_VERSION" || true)
-
-#          if [[ -n "$schema_changed" && "$version_changed" -eq 0 ]]; then
-#            echo "::error::The wire schema in quack_message.json changed vs main (field id, type or default), but QUACK_VERSION was not bumped in quack_message.hpp. Field names are not serialized, so a pure rename does not need a bump."
-#            exit 1
-#          fi
+      - shell: bash
+        run: git config --global core.autocrlf false && git config --global core.eol lf
+      - uses: actions/checkout@v6
+        with: { submodules: true }
+      - uses: actions/checkout@v6
+        with: { repository: duckdb/extension-ci-tools, ref: main, path: extension-ci-tools }
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.11' }
+      - shell: bash
+        run: gh run download ${{ matrix.run }} -R duckdb/duckdb-quack -n main-extensions-windows-amd64 -D .ci/repository/main-extensions-windows-amd64
+      - name: Print the time of every test that takes more than a second
+        shell: bash
+        run: sed -i 's/f"--test-flags={test_flags}",/f"--test-flags={test_flags}", "--track-runtime", "1",/' duckdb/scripts/ci/run_extension_autoload_tests.py
+      - name: Test
+        shell: bash
+        run: DUCKDB_COMMIT=$(git -C duckdb rev-parse HEAD) python extension-ci-tools/scripts/ci_phase.py test

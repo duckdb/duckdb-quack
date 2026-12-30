@@ -47,4 +47,12 @@ SELECT count(cached_rows) FROM quack_active_connections();
 statement ok quack_db:quack_server_con
 RESET GLOBAL memory_limit;
 
+# Before the server stops: to say goodbye to a server that is gone takes 2 seconds on Windows, for every attachment.
+loop i 0 100
+
+statement ok
+DETACH c{i};
+
+endloop
+
 include test/template/quack_teardown.test_template
