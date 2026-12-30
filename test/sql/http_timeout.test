@@ -1,4 +1,4 @@
-# name: test/sql/http_timeout.test_slow
+# name: test/sql/http_timeout.test
 # description: quack owns its request timeout and does not inherit httpfs's http_timeout/http_retries
 # group: [sql]
 

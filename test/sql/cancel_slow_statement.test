@@ -1,4 +1,4 @@
-# name: test/sql/cancel_slow_statement.test_slow
+# name: test/sql/cancel_slow_statement.test
 # description: quack_cancel waits for a statement that does not stop at once
 # group: [sql]
 
