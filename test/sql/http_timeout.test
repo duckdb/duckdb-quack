@@ -1,0 +1,95 @@
+# name: test/sql/http_timeout.test
+# description: quack owns its request timeout and does not inherit httpfs's http_timeout/http_retries
+# group: [sql]
+
+include test/template/quack_setup.test_template
+
+statement ok con2
+create secret (type quack, token 'asdf')
+
+statement ok con2
+attach {server} as rpc
+
+statement ok quack_db:quack_server_con
+CREATE TABLE exec_log(started TIMESTAMP, slept BOOLEAN);
+
+statement ok
+SET http_timeout=1;
+
+statement ok
+SET http_retries=3;
+
+# The client waits for the query rather than erroring at 1 second.
+statement ok
+FROM quack_query({server}, 'INSERT INTO exec_log SELECT now(), sleep_ms(2000)', token='asdf')
+
+query I quack_db:quack_server_con
+SELECT count(*) FROM exec_log;
+----
+1
+
+# The same holds when the server certificate is pinned, also for the database-wide setting.
+statement ok quack_db:quack_server_con
+set variable pinned_uri = (select concat('''', listen_uri, '''') from quack_serve('quack:localhost:0', disable_ssl => false, token => 'asdf', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem'));
+
+set variable pinned <variable:quack_server_con:pinned_uri>
+
+statement ok
+SET GLOBAL http_timeout=1;
+
+statement ok
+FROM quack_query({pinned}, 'INSERT INTO exec_log SELECT now(), sleep_ms(2000)', token='asdf', ssl_fingerprint='2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA')
+
+query I quack_db:quack_server_con
+SELECT count(*) FROM exec_log;
+----
+2
+
+# The statements below take longer than the lease of the session (heartbeat_timeout), so the session only survives if
+# heartbeats get through while they run. They also take longer than a heartbeat waits for its answer
+# (QuackClient::CONTROL_TIMEOUT_SECONDS): that limit is not one for statements.
+statement ok
+ATTACH {server} AS long_plain (token 'asdf', heartbeat_timeout 2);
+
+statement ok
+ATTACH {pinned} AS long_pinned (token 'asdf', heartbeat_timeout 2, ssl_fingerprint '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+
+# both at once, to wait for the statements only once
+concurrentloop transport 0 2
+
+onlyif transport=0
+statement ok
+FROM long_plain.query('INSERT INTO exec_log SELECT now(), sleep_ms(7000)')
+
+onlyif transport=1
+statement ok
+FROM long_pinned.query('INSERT INTO exec_log SELECT now(), sleep_ms(7000)')
+
+endloop
+
+query I quack_db:quack_server_con
+SELECT count(*) FROM exec_log;
+----
+4
+
+# A statement that is running does not notice that its session expired, the next one does.
+query I
+FROM long_plain.query('SELECT 42');
+----
+42
+
+query I
+FROM long_pinned.query('SELECT 42');
+----
+42
+
+statement ok
+DETACH long_plain;
+
+statement ok
+DETACH long_pinned;
+
+statement ok quack_db:quack_server_con
+call quack_stop({pinned});
+
+include test/template/quack_teardown.test_template

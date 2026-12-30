@@ -71,8 +71,17 @@ public:
 	const case_insensitive_map_t<string> &ExtraHttpHeaders() const {
 		return extra_http_headers;
 	}
+	//! The URL of the server, e.g. `https://localhost:9494`.
 	string HttpUrl() const {
 		return address.HttpUrl(ssl);
+	}
+	//! The HTTP path the requests are sent to.
+	string Path() const {
+		return "/quack";
+	}
+	//! The URL the requests are sent to, e.g. `https://localhost:9494/quack`.
+	string HttpEndpoint() const {
+		return HttpUrl() + Path();
 	}
 
 private:
