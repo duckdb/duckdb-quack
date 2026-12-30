@@ -122,7 +122,13 @@ QuackFetcher::QuackFetcher(ClientContext &context, QuackClientConnection &connec
 	for (idx_t i = 0; i < depth; i++) {
 		idle_clients.push_back(connection.Checkout(context));
 	}
-	TopUp(context);
+	try {
+		TopUp(context);
+	} catch (...) {
+		// The tasks that still run use this object, and its destructor does not run when the constructor throws.
+		StopAndDrain();
+		throw;
+	}
 }
 
 QuackFetcher::~QuackFetcher() {

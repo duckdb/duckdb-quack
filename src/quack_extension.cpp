@@ -3,6 +3,7 @@
 #include <cstdlib>
 
 #include "duckdb/catalog/default/default_table_functions.hpp"
+#include "duckdb/common/random_engine.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -14,6 +15,7 @@
 #include "storage/quack_optimizer.hpp"
 
 #include "common/quack_common_functions.hpp"
+#include "common/quack_namegen.hpp"
 #include "server/quack_server_functions.hpp"
 #include "storage/quack_catalog.hpp"
 #include "quack_clear_cache.hpp"
@@ -71,6 +73,15 @@ static TableFunction GetQuackIdentifyFunction() {
 	}); // JSON as string
 	TableFunction fun("quack_identify", std::move(signature), QuackIdentifyFun, QuackIdentifyBind);
 	return fun;
+}
+
+//! Register a setting at the global scope, for example to define Quack node configuration.
+static void AddNodeOption(DBConfig &config, const char *name, string description, LogicalType type,
+                          Value default_value) {
+	ExtensionOption option(std::move(description), std::move(type), nullptr, std::move(default_value), SetScope::GLOBAL,
+	                       false, false);
+	option.supports_session = false;
+	config.AddExtensionOption(Identifier(name), std::move(option));
 }
 
 static void LoadInternal(ExtensionLoader &loader) {
@@ -172,19 +183,19 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	// Process-wide fallback anchor for whoami().uptime when whoami_started_at isn't set.
 	// Stored as BIGINT epoch-microseconds to stay TZ-invariant regardless of ICU state.
-	config.AddExtensionOption("quack_loaded_at_us", "Epoch microseconds at extension load", LogicalType::BIGINT,
-	                          Value::BIGINT(Timestamp::GetCurrentTimestamp().value));
+	AddNodeOption(config, "quack_loaded_at_us", "Epoch microseconds at extension load", LogicalType::BIGINT,
+	              Value::BIGINT(Timestamp::GetCurrentTimestamp().value));
 
-	// whoami() identity fields — global settings so they propagate across all sessions
-	// (quack_query creates fresh server-side sessions that wouldn't see per-connection state).
-	config.AddExtensionOption("whoami_name", "Human-readable name for this node", LogicalType::VARCHAR, Value(""));
-	config.AddExtensionOption("whoami_provider", "Deployment provider (ec2, docker, local, ...)", LogicalType::VARCHAR,
-	                          Value(""));
-	config.AddExtensionOption("whoami_hostname", "Network hostname / public address", LogicalType::VARCHAR, Value(""));
-	config.AddExtensionOption("whoami_region", "Deployment region", LogicalType::VARCHAR, Value(""));
-	config.AddExtensionOption("whoami_started_at", "Node start time (ISO-8601 TIMESTAMP)", LogicalType::VARCHAR,
-	                          Value(""));
-	config.AddExtensionOption("whoami_meta", "Provider-specific metadata as JSON", LogicalType::VARCHAR, Value("{}"));
+	// whoami() identity fields.
+	RandomEngine name_engine;
+	AddNodeOption(config, "whoami_name", "Human-readable name for this node, set to '' to opt out.",
+	              LogicalType::VARCHAR, Value(QuackNodeName(name_engine.NextRandomInteger())));
+	AddNodeOption(config, "whoami_provider", "Deployment provider (ec2, docker, local, ...)", LogicalType::VARCHAR,
+	              Value(""));
+	AddNodeOption(config, "whoami_hostname", "Network hostname / public address", LogicalType::VARCHAR, Value(""));
+	AddNodeOption(config, "whoami_region", "Deployment region", LogicalType::VARCHAR, Value(""));
+	AddNodeOption(config, "whoami_started_at", "Node start time (ISO-8601 TIMESTAMP)", LogicalType::VARCHAR, Value(""));
+	AddNodeOption(config, "whoami_meta", "Provider-specific metadata as JSON", LogicalType::VARCHAR, Value("{}"));
 
 	loader.GetDatabaseInstance().GetLogManager().RegisterLogType(make_uniq<QuackLogType>());
 
