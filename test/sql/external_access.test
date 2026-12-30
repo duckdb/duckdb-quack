@@ -105,23 +105,23 @@ from quack_query({allowed_pinned}, 'select 42', token => 'accesstoken', ssl_fing
 statement error
 from quack_query({other_plain}, 'select 42', token => 'accesstoken');
 ----
-<REGEX>:.*Failed to send message: Permission Error: Cannot access "http://localhost:\d+/quack" - file system operations are disabled by configuration.*
+<REGEX>:.*Permission Error: Failed to send message: Cannot access "http://localhost:\d+/quack" - file system operations are disabled by configuration.*
 
 statement error
 from quack_query({other_pinned}, 'select 42', token => 'accesstoken', ssl_fingerprint => '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
 ----
-<REGEX>:.*Failed to send message: Permission Error: Cannot access "https://localhost:\d+/quack" - file system operations are disabled by configuration.*
+<REGEX>:.*Permission Error: Failed to send message: Cannot access "https://localhost:\d+/quack" - file system operations are disabled by configuration.*
 
 # that also holds for a connection that was made before
 statement error
 from plain_db.query('select 42');
 ----
-file system operations are disabled by configuration
+Permission Error: Failed to send message: Cannot access
 
 statement error
 from pinned_db.query('select 42');
 ----
-file system operations are disabled by configuration
+Permission Error: Failed to send message: Cannot access
 
 statement ok quack_db:quack_server_con
 call quack_stop(getvariable('allowed_plain').uri);

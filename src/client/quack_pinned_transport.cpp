@@ -1,7 +1,7 @@
 #include "client/quack_pinned_transport.hpp"
 
-#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/main/database.hpp"
 
@@ -85,9 +85,9 @@ string QuackPinnedTransport::Post(const QuackTransportRequest &request) {
 	// other transport HTTPUtil::Request checks that; the error is the one that transport gives.
 	auto request_url = endpoint.HttpEndpoint();
 	if (!db.config.CanAccessFile(db.GetContext(), request_url, FileType::FILE_TYPE_REGULAR)) {
-		PermissionException error("Cannot access \"%s\" - file system operations are disabled by configuration",
+		throw PermissionException("Failed to send message: Cannot access \"%s\" - file system operations are disabled "
+		                          "by configuration",
 		                          request_url);
-		throw IOException("Failed to send message: %s", ErrorData(error).Message());
 	}
 	SetTimeout(request.timeout_seconds);
 	auto result = https_client->Post(endpoint.Path(), const_char_ptr_cast(request.data), request.size, CONTENT_TYPE);
@@ -102,7 +102,8 @@ string QuackPinnedTransport::Post(const QuackTransportRequest &request) {
 		                  duckdb_httplib_openssl::to_string(error), request_url);
 	}
 	if (result->status != 200) {
-		throw IOException("Failed to send message: HTTP %d for HTTP POST to '%s'", result->status, request_url);
+		throw HTTPException(*result, "Failed to send message: Request returned HTTP %d for HTTP POST to '%s'",
+		                    result->status, request_url);
 	}
 	return std::move(result->body);
 }

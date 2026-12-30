@@ -60,7 +60,11 @@ string QuackHttpUtilTransport::Post(const QuackTransportRequest &request) {
 		response = http_util.Request(post_request, http_client);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
-		throw IOException("Failed to send message: %s", error.Message());
+		if (error.Type() == ExceptionType::INVALID) {
+			// not an exception of DuckDB, so it has no type
+			throw IOException("Failed to send message: %s", error.RawMessage());
+		}
+		error.Throw("Failed to send message: ");
 	}
 	if (!response || !response->Success()) {
 		string error = response ? response->GetError() : "no response";
