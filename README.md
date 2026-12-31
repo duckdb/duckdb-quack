@@ -146,9 +146,7 @@ ATTACH 'quack:example.com:443/tenant-b' AS b;
 ```
 
 The path is a prefix: the client puts it in front of `/quack`, which is where a server always answers. So
-`quack:example.com:443/tenant-a` sends its requests to `https://example.com:443/tenant-a/quack`. It is
-made of segments of letters, digits, `-`, `.`, `_` and `~`, separated by `/`. It is case-sensitive, and a
-trailing `/` makes no difference.
+`quack:example.com:443/tenant-a` sends its requests to `https://example.com:443/tenant-a/quack`.
 
 ## Development
 
