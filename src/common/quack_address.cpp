@@ -136,11 +136,7 @@ QuackAddress::QuackAddress(const string &uri) {
 }
 
 bool QuackAddress::operator==(const QuackAddress &other) const {
-	return SameServer(other) && prefix == other.prefix;
-}
-
-bool QuackAddress::SameServer(const QuackAddress &other) const {
-	return ipv6 == other.ipv6 && host == other.host && port == other.port;
+	return ipv6 == other.ipv6 && host == other.host && port == other.port && prefix == other.prefix;
 }
 
 QuackAddress QuackAddress::WithPort(uint16_t new_port) const {
@@ -153,20 +149,12 @@ bool QuackAddress::IsLocal() const {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1";
 }
 
-string QuackAddress::HttpOrigin(bool ssl) const {
+string QuackAddress::HttpUrl(bool ssl) const {
 	return StringUtil::Format("http%s://%s:%d", ssl ? "s" : "", UriHost(ipv6, host), port);
 }
 
-string QuackAddress::HttpUrl(bool ssl) const {
-	return HttpOrigin(ssl) + prefix;
-}
-
 string QuackAddress::EndpointPath() const {
-	return prefix + QUACK_ROUTE;
-}
-
-string QuackAddress::HttpEndpoint(bool ssl) const {
-	return HttpOrigin(ssl) + EndpointPath();
+	return prefix + "/quack";
 }
 
 string QuackAddress::ToString() const {

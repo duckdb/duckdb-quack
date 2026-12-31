@@ -25,9 +25,9 @@ void UriParser(const DataChunk &args, ExpressionState &, Vector &result) {
 	                                  {"port", Value::USMALLINT(address.Port())},
 	                                  {"ipv6", Value::BOOLEAN(address.IPv6())},
 	                                  {"ssl", Value::BOOLEAN(ssl)},
-	                                  {"url", Value(address.HttpUrl(ssl))},
+	                                  {"url", Value(address.HttpUrl(ssl) + address.Prefix())},
 	                                  {"prefix", Value(address.Prefix())},
-	                                  {"endpoint", Value(address.HttpEndpoint(ssl))}}));
+	                                  {"endpoint", Value(address.HttpUrl(ssl) + address.EndpointPath())}}));
 	result.SetVectorType(VectorType::CONSTANT_VECTOR);
 }
 

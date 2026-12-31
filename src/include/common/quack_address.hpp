@@ -21,8 +21,6 @@ public:
 	static constexpr const char *DEFAULT_URI = "quack:localhost";
 	//! The port used if the user has not defined one in their URI.
 	static constexpr uint16_t DEFAULT_PORT = 9494;
-	//! Where the server takes Quack messages, below the prefix of the address.
-	static constexpr const char *QUACK_ROUTE = "/quack";
 
 public:
 	explicit QuackAddress(const string &uri);
@@ -43,24 +41,18 @@ public:
 	bool IPv6() const {
 		return ipv6;
 	}
-	//! The HTTP path everything the server offers is below, e.g. `/duckdb`: for a reverse proxy that routes by
-	//! path. Empty if the URI names none, and never with a trailing `/`.
+	//! The path a client puts in front of the paths of the server, e.g. `/duckdb`. A reverse proxy routes by it and
+	//! removes it again: the server does not know it. Empty if the URI names none, and never with a trailing `/`.
 	const string &Prefix() const {
 		return prefix;
 	}
 	//! Whether the host is this machine: `localhost`, `127.0.0.1` or `::1`.
 	bool IsLocal() const;
-	//! Whether both addresses lead to the same server, i.e. they differ in nothing but the prefix.
-	bool SameServer(const QuackAddress &other) const;
-	//! What a connection is opened to: scheme, host and port, e.g. `https://localhost:9494`.
-	string HttpOrigin(bool ssl) const;
-	//! The URL of the server, which everything it offers is below: the origin and the prefix, e.g.
-	//! `https://localhost:9494/duckdb`.
+	//! The URL of the server without a path, e.g. `https://localhost:9494`: what it listens on, and what a client
+	//! connects to.
 	string HttpUrl(bool ssl) const;
-	//! The HTTP path Quack messages are sent to, e.g. `/duckdb/quack`.
+	//! The HTTP path a client sends its requests to: `/quack` below the prefix, e.g. `/duckdb/quack`.
 	string EndpointPath() const;
-	//! The URL Quack messages are sent to, e.g. `https://localhost:9494/duckdb/quack`.
-	string HttpEndpoint(bool ssl) const;
 	//! The canonical spelling: `quack:host:port` in lower case, with an IPv6 host in brackets, followed by the
 	//! prefix as it was written. This is the spelling that is shown, and the one a running server is registered
 	//! under. A secret is looked up by the scopes that cover the address, see QuackScope.

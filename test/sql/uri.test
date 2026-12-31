@@ -95,7 +95,7 @@ select unnest(quack_uri_parser('quack:localhost:009494', false));
 ----
 localhost	9494	false	false	http://localhost:9494	(empty)	http://localhost:9494/quack
 
-# --- a path is a prefix: what the server offers is below it, `quack` being the endpoint of the messages ---
+# --- a path is a prefix that a client puts in front of the endpoint `/quack` ---
 
 query IIIIIII
 select unnest(quack_uri_parser('quack:localhost/duckdb', false));

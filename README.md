@@ -99,12 +99,9 @@ server, see below). Of the secrets that cover an address, the one with the most 
 
 ### Path prefixes
 
-A Quack URI can end in a path. It is a prefix: the server is found below it, and Quack adds the
-endpoint itself. `quack:example.com:443/duckdb` sends its requests to
-`https://example.com:443/duckdb/quack`.
-
-This is for a reverse proxy that routes by path, for example to put several Quack servers behind one
-host name:
+A client can reach a server below a path, for a reverse proxy that routes by path. The path is a prefix
+that is put in front of the endpoint: `quack:example.com:443/tenant-a` sends its requests to
+`https://example.com:443/tenant-a/quack`. This way several Quack servers can share one host name:
 
 ```sql
 CREATE SECRET tenant_a (TYPE quack, TOKEN 'token_a', SCOPE 'quack:example.com:443/tenant-a');
@@ -113,25 +110,20 @@ ATTACH 'quack:example.com:443/tenant-a' AS a;
 ATTACH 'quack:example.com:443/tenant-b' AS b;
 ```
 
-What the server needs depends on what the proxy does with the prefix:
+A server does not know the prefix, it always answers on `/quack`. So the proxy has to remove the prefix
+from the requests it passes on. In nginx, the `/` at the end of `proxy_pass` does that:
 
-- The proxy removes it, so that `/tenant-a/quack` arrives as `/quack`. The server needs nothing:
-
-  ```sql
-  CALL quack_serve('quack:localhost:9494', token = 'token_a');
-  ```
-
-- The proxy passes the path on as it is. The server is then given the same prefix, and answers below
-  it and nowhere else:
-
-  ```sql
-  CALL quack_serve('quack:localhost:9494/tenant-a', token = 'token_a');
-  ```
+```nginx
+location /tenant-a/ {
+    proxy_pass http://localhost:9494/;
+}
+location /tenant-b/ {
+    proxy_pass http://localhost:9495/;
+}
+```
 
 A prefix is made of segments of letters, digits, `-`, `.`, `_` and `~`, separated by `/`. It is
-case-sensitive, and a trailing `/` makes no difference. The prefix is part of the URI a server is
-known by: it is shown in `listen_uri` and `listen_url`, and `quack_stop` takes it. A port has one
-server, whatever the prefix.
+case-sensitive, and a trailing `/` makes no difference.
 
 We can also copy data from client to server:
 
