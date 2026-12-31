@@ -61,13 +61,23 @@ struct QuackResultStream {
 		bind_cv.notify_all();
 	}
 
+	//! The statement failed. Also ends WaitBound, so use this and not SetError of the buffer.
+	void SetError(ErrorData error) {
+		buffer.SetError(std::move(error));
+		WakeWaitBound();
+	}
+
+	//! The statement is done, no batch comes after this. Also ends WaitBound, so use this and not Finish of the buffer.
+	void Finish(optional_idx total_batches = optional_idx()) {
+		buffer.Finish(total_batches);
+		WakeWaitBound();
+	}
+
 	//! true = the query is planned, or it waits for client data. false = it failed first. The buffer
 	//! then holds the error.
 	bool WaitBound() {
 		unique_lock<mutex> guard(bind_lock);
-		while (!bound && !client_data_pending && !buffer.HasError() && !buffer.Exhausted()) {
-			bind_cv.wait_for(guard, std::chrono::milliseconds(50));
-		}
+		bind_cv.wait(guard, [&] { return bound || client_data_pending || buffer.Finished(); });
 		return bound || client_data_pending;
 	}
 
@@ -130,6 +140,15 @@ struct QuackResultStream {
 		retain_all = false;
 		served.clear();
 		retained_rows = 0;
+	}
+
+private:
+	void WakeWaitBound() {
+		{
+			// WaitBound holds this lock from its look at the buffer until it waits, so it cannot miss the wake-up
+			lock_guard<mutex> guard(bind_lock);
+		}
+		bind_cv.notify_all();
 	}
 
 private:

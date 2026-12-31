@@ -1,0 +1,43 @@
+# name: test/sql/failed_statement_latency.test
+# description: A statement that fails before it has a result is answered as soon as it fails
+# group: [sql]
+
+include test/template/quack_setup.test_template
+
+statement ok
+attach {server} as remote (type quack, token 'asdf');
+
+statement ok
+create table remote.t (i integer primary key);
+
+statement ok
+insert into remote.t values (1);
+
+statement ok quack_db:quack_server_con
+call enable_logging('Quack');
+
+loop i 0 10
+
+statement error
+from remote.query('insert into t values (1)');
+----
+violates primary key constraint
+
+statement error
+from remote.query('from no_such_table');
+----
+Table with name no_such_table does not exist
+
+endloop
+
+# The server used to look for an error every 50 ms, so none of them was faster than that. One that is faster is enough
+# to know that it no longer does: the others may be slow on a busy machine.
+query II quack_db:quack_server_con
+select count(*), min(duration_ms) < 40 from duckdb_logs_parsed('Quack') where message_type = 'PREPARE_REQUEST' and error is not null;
+----
+20	true
+
+statement ok
+detach remote;
+
+include test/template/quack_teardown.test_template

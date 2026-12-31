@@ -66,7 +66,7 @@ struct DetachedResultStream {
 static void AbortDetachedStatement(QuackConnection &connection, DetachedResultStream detached, const string &reason) {
 	if (detached.stream) {
 		auto was_finished = detached.stream->buffer.Finished();
-		detached.stream->buffer.SetError(ErrorData(ExceptionType::INTERRUPT, reason));
+		detached.stream->SetError(ErrorData(ExceptionType::INTERRUPT, reason));
 		if (!was_finished && connection.duckdb_connection) {
 			connection.duckdb_connection->Interrupt();
 		}
@@ -149,14 +149,14 @@ static void DriveQuery(QuackConnection &connection, shared_ptr<QuackResultStream
 		}
 		config.get_result_collector = nullptr;
 		if (result->HasError()) {
-			stream->buffer.SetError(result->GetErrorObject());
+			stream->SetError(result->GetErrorObject());
 			fail_streams(result->GetErrorObject());
 		} else if (!stream->Bound()) {
 			// No collector claimed the stream, because no statement returned a result. Send the last
 			// statement's Success/Count result, as the protocol always has. No columns is an error.
 			if (result->GetNames().empty()) {
-				stream->buffer.SetError(ErrorData(ExceptionType::INVALID_INPUT, "Query did not return any columns"));
-				stream->buffer.Finish();
+				stream->SetError(ErrorData(ExceptionType::INVALID_INPUT, "Query did not return any columns"));
+				stream->Finish();
 				return;
 			}
 			// BaseQueryResult::names is a vector<Identifier>. The stream carries plain strings.
@@ -193,11 +193,11 @@ static void DriveQuery(QuackConnection &connection, shared_ptr<QuackResultStream
 			}
 		}
 	} catch (std::exception &ex) {
-		stream->buffer.SetError(ErrorData(ex));
+		stream->SetError(ErrorData(ex));
 		fail_streams(ErrorData(ex));
 	}
 	// Close against the announced total, so a short stream errors instead of truncating.
-	stream->buffer.Finish(stream->announced_total);
+	stream->Finish(stream->announced_total);
 }
 
 QuackConnection::~QuackConnection() {
