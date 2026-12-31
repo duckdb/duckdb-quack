@@ -1,0 +1,41 @@
+# name: test/sql/serve_rejected.test
+# description: A quack_serve that is rejected leaves the port to the server that already listens on it
+# group: [sql]
+
+require quack
+
+require httpfs
+
+statement ok
+SET quack_default_client_id='';
+
+# a mismatch in an error that mentions HTTP fails the test, instead of skipping it
+set ignore_error_messages
+
+# Over HTTPS with a pinned certificate, because such a client gives up on a connection that nobody answers after 30
+# seconds. Over HTTP it would wait forever.
+statement ok server
+call quack_serve('quack:localhost:9617', disable_ssl => false, token => 'asdf', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem');
+
+# more than one, because a rejected server that did listen on the port only sometimes left its socket behind
+loop i 0 30
+
+statement error server
+call quack_serve('quack:localhost:9617', disable_ssl => false, token => 'asdf', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem');
+----
+Server already exists for quack:localhost:9617
+
+endloop
+
+# every new connection ends up at the server that is there
+loop i 0 5
+
+query I
+from quack_query('quack:localhost:9617', 'select 42', token => 'asdf', ssl_fingerprint => '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+----
+42
+
+endloop
+
+statement ok server
+call quack_stop('quack:localhost:9617');
