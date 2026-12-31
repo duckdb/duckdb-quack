@@ -1,0 +1,22 @@
+# name: test/sql/serve_ssl_large_response.test
+# description: A client that pins the server certificate takes a response of any size
+# group: [sql]
+
+require quack
+
+require httpfs
+
+# a mismatch in an error that mentions HTTP fails the test, instead of skipping it
+set ignore_error_messages
+
+statement ok server
+call quack_serve('quack:localhost:9622', disable_ssl => false, token => 'asdf', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem');
+
+# more than 100 MiB in one value, so in one response
+query I
+select length(v) from quack_query('quack:localhost:9622', 'select repeat(''x'', 110000000) as v', token => 'asdf', ssl_fingerprint => '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+----
+110000000
+
+statement ok server
+call quack_stop('quack:localhost:9622');

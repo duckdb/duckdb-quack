@@ -41,6 +41,9 @@ QuackPinnedTransport::QuackPinnedTransport(DatabaseInstance &db_p, const QuackCl
 	https_client->set_default_headers(std::move(extra_headers));
 	https_client->set_keep_alive(true);
 	https_client->set_tcp_nodelay(true);
+	// The client refuses a body over 100 MiB by default. One value can already be larger, and the other transport takes
+	// a response of any size.
+	https_client->set_payload_max_length(NumericLimits<size_t>::Maximum());
 }
 
 QuackPinnedTransport::~QuackPinnedTransport() {
