@@ -1,0 +1,60 @@
+# name: test/sql/serve_stop_immediately.test
+# description: A server that is stopped right after it was started gives the port back
+# group: [sql]
+
+require quack
+
+require httpfs
+
+# On macOS closing the socket can hang when the listen thread is about to accept on it. That is rare, but likely enough
+# with this many tries.
+require linux
+
+statement ok
+SET quack_default_client_id='';
+
+# a mismatch in an error that mentions HTTP fails the test, instead of skipping it
+set ignore_error_messages
+
+# In one statement and on one thread there is hardly any time between the two, so some of the servers are stopped before
+# their listen thread has started.
+statement ok
+SET threads=1;
+
+loop i 0 100
+
+query I
+select listen_uri from quack_serve('quack:localhost:9618', token => 'asdf')
+union all
+select status from quack_stop('quack:localhost:9618');
+----
+quack:localhost:9618
+Stopped listening on quack:localhost:9618
+
+endloop
+
+statement ok
+RESET threads;
+
+# Nothing listens on the port anymore, so a connection is refused. The client pins a certificate, because such a client
+# gives up on a connection that nobody answers after 30 seconds. Over HTTP it would wait forever.
+statement error
+from quack_query('quack:localhost:9618', 'select 42', token => 'asdf', ssl_fingerprint => '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+----
+Could not establish connection
+
+# and the next server on the port gets every connection
+statement ok server
+call quack_serve('quack:localhost:9618', disable_ssl => false, token => 'asdf', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem');
+
+loop i 0 5
+
+query I
+from quack_query('quack:localhost:9618', 'select 42', token => 'asdf', ssl_fingerprint => '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+----
+42
+
+endloop
+
+statement ok server
+call quack_stop('quack:localhost:9618');

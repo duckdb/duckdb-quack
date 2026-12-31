@@ -138,12 +138,12 @@ void HttpQuackServer::StopAccepting() {
 	// request-handler thread.
 	lock_guard<mutex> guard(state_lock);
 	if (server_state == QuackServerState::RUNNING) {
-		// server is running - stop it and decommission
 		server->wait_until_ready();
-		server->stop();
-		server->decommission();
 	}
-	// close the server
+	// The socket is open from the constructor on, so it has to be closed as well when the listen thread has not started
+	// yet. That thread then finds the server closed and returns.
+	server->stop();
+	server->decommission();
 	server_state = QuackServerState::CLOSED;
 }
 
