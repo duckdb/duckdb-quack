@@ -1,0 +1,61 @@
+# name: test/sql/auth_functions.test
+# description: The functions behind the authentication and authorization hooks give a result for every row
+# group: [sql]
+
+require quack
+
+require httpfs
+
+# The server calls them for one row at a time, but they can be called from any query.
+
+query II
+select x, quack_check_token('connection', 'tok' || x, 'tok2') from range(4) t(x) order by x;
+----
+0	false
+1	false
+2	true
+3	false
+
+query I
+select count(*) from (select quack_check_token('connection', 'tok' || (x % 10), 'tok2') as valid from range(10000) t(x)) where valid;
+----
+1000
+
+query I
+select quack_check_token('connection', NULL, 'tok2');
+----
+NULL
+
+# strings that are too long to be stored inline
+query I
+select count(*) from range(10000) t(x) where quack_nop_authorization('connection', repeat('query-' || x, 20)) is distinct from repeat('query-' || x, 20);
+----
+0
+
+query I
+select quack_nop_authorization('connection', NULL);
+----
+NULL
+
+# the same for the id of an attached database
+statement ok server
+call quack_serve('quack:localhost:9621', token => 'asdf');
+
+statement ok
+attach 'quack:localhost:9621' as remote (type quack, token 'asdf');
+
+query II
+select count(*), count(distinct id) from (select quack_connection_id('remote') as id from range(5000)) where length(id) = 32;
+----
+5000	1
+
+query I
+select count(*) from (select quack_connection_id(name) as id from (select 'remote' as name from range(5000))) where length(id) = 32;
+----
+5000
+
+statement ok
+detach remote;
+
+statement ok server
+call quack_stop('quack:localhost:9621');
