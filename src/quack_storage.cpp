@@ -111,8 +111,8 @@ static unique_ptr<Catalog> QuackAttach(optional_ptr<StorageExtensionInfo> storag
 		                              name);
 	}
 	// the options the core did not consume are ours; the parser lower-cases their names
-	static const unordered_set<string> KNOWN_OPTIONS {"token",           "secret",    "disable_ssl",
-	                                                  "ssl_fingerprint", "client_id", "heartbeat_timeout"};
+	static const unordered_set<string> KNOWN_OPTIONS {
+	    "token", "secret", "disable_ssl", "ssl_fingerprint", "client_id", "heartbeat_timeout", "schema"};
 	QuackClientParameters parameters;
 	for (auto &entry : attach_options.options) {
 		if (KNOWN_OPTIONS.find(entry.first) == KNOWN_OPTIONS.end()) {
@@ -131,6 +131,14 @@ static unique_ptr<Catalog> QuackAttach(optional_ptr<StorageExtensionInfo> storag
 
 	string token;
 	auto endpoint = QuackClientEndpoint::Resolve(context, address, parameters, token);
+	string schema_filter;
+	auto schema_entry = attach_options.options.find("schema");
+	if (schema_entry != attach_options.options.end()) {
+		if (schema_entry->second.IsNull() || schema_entry->second.GetValue<string>().empty()) {
+			throw InvalidInputException("schema cannot be NULL or empty");
+		}
+		schema_filter = schema_entry->second.GetValue<string>();
+	}
 
 	auto client_id_entry = attach_options.options.find("client_id");
 	auto client_id = QuackClient::ResolveClientId(
@@ -138,7 +146,8 @@ static unique_ptr<Catalog> QuackAttach(optional_ptr<StorageExtensionInfo> storag
 	auto heartbeat_timeout_entry = attach_options.options.find("heartbeat_timeout");
 	auto heartbeat_timeout = QuackClient::ResolveHeartbeatTimeout(
 	    context, heartbeat_timeout_entry != attach_options.options.end() ? &heartbeat_timeout_entry->second : nullptr);
-	return make_uniq<QuackCatalog>(db, endpoint, context, token, std::move(client_id), heartbeat_timeout);
+	return make_uniq<QuackCatalog>(db, endpoint, context, token, std::move(client_id), heartbeat_timeout,
+	                               std::move(schema_filter));
 }
 
 static unique_ptr<TransactionManager> QuackCreateTransactionManager(optional_ptr<StorageExtensionInfo> storage_info,
