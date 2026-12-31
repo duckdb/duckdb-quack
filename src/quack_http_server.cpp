@@ -253,11 +253,18 @@ HttpQuackServer::HttpQuackServer(ClientContext &context_p, const QuackListenOpti
 	                           const duckdb_httplib_openssl::ContentReader &content_reader) {
 		res.set_header("Access-Control-Allow-Origin", "*");
 		MemoryStream stream;
-		content_reader([&](const char *data, size_t data_length) {
+		auto complete = content_reader([&](const char *data, size_t data_length) {
 			stream.WriteData((data_ptr_t)data, data_length);
 			return true;
 		});
-		auto response = HandleMessage(stream, req.remote_addr);
+		if (!complete) {
+			// The connection broke or the body is too large: httplib has set the status. What did arrive must not run.
+			return;
+		}
+		// A stream that owns its buffer can be read up to its capacity. What is behind the body is left over from an
+		// earlier request, possibly one of another client.
+		MemoryStream request(stream.GetData(), stream.GetPosition());
+		auto response = HandleMessage(request, req.remote_addr);
 		auto raw = response->RawPayload();
 		if (raw) {
 			// Already serialized: httplib sends the bytes with no copy. The shared_ptr keeps them alive.
