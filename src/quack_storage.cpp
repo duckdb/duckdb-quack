@@ -25,17 +25,20 @@ QuackStorageExtensionInfo &QuackStorageExtensionInfo::GetState(const DatabaseIns
 }
 
 QuackServer &QuackStorageExtensionInfo::CreateServer(ClientContext &context, const QuackListenOptions &options) {
+	std::lock_guard<std::mutex> lock(servers_mutex);
+	// Checked before the new server binds to the port. The bind would succeed (SO_REUSEPORT), and a server that is
+	// thrown away before its listen thread has started keeps the socket open: connections that end up there hang.
+	auto key = options.Address().ToString();
+	if (servers.find(key) != servers.end()) {
+		throw InvalidInputException("Server already exists for %s", key);
+	}
 	auto server = make_uniq<HttpQuackServer>(context, options);
 
 	// keyed by the address the server ended up on, which differs from the requested one for port 0
-	auto key = server->ListenAddress().ToString();
-	std::lock_guard<std::mutex> lock(servers_mutex);
-	auto it = servers.find(key);
-	if (it != servers.end()) {
-		throw InvalidInputException("Server already exists for %s", key);
-	}
-	servers.emplace(key, std::move(server));
-	return *servers[key];
+	key = server->ListenAddress().ToString();
+	auto entry = servers.emplace(key, std::move(server));
+	D_ASSERT(entry.second);
+	return *entry.first->second;
 }
 
 vector<QuackStorageExtensionInfo::ServerSnapshot> QuackStorageExtensionInfo::ListServers() {
