@@ -39,9 +39,12 @@ static void ValidateHeartbeatTimeoutSetting(ClientContext &, SetScope, Value &pa
 }
 
 static void QuackConnectionIdFunc(const DataChunk &args, ExpressionState &state, Vector &result) {
-	auto catalog_name = args.GetValue(0, 0);
-	auto &quack_catalog = QuackCatalog::GetQuackCatalog(state.GetClientContext(), catalog_name);
-	result.SetValue(0, Value(quack_catalog.GetConnectionId()));
+	auto &context = state.GetClientContext();
+	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](string_t catalog_name) {
+		Value name(catalog_name.GetString());
+		auto &quack_catalog = QuackCatalog::GetQuackCatalog(context, name);
+		return StringVector::AddString(result, quack_catalog.GetConnectionId());
+	});
 }
 
 static void QuackIdentifyFun(ClientContext &, TableFunctionInput &, DataChunk &) {

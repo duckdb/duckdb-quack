@@ -7,6 +7,7 @@
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/unique_ptr.hpp"
+#include "duckdb/common/vector_operations/binary_executor.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -356,28 +357,29 @@ void GenerateKeys(ClientContext &context, TableFunctionInput &input, DataChunk &
 // Default authentication and authorization
 //===--------------------------------------------------------------------===//
 //! Compares without stopping at the first difference to prevent exposing a timing oracle.
-bool TimingSafeEqual(const string &a, const string &b) {
-	if (a.size() != b.size()) {
+bool TimingSafeEqual(const string_t &a, const string_t &b) {
+	if (a.GetSize() != b.GetSize()) {
 		return false;
 	}
+	auto a_data = a.GetData();
+	auto b_data = b.GetData();
 	volatile unsigned char result = 0;
-	for (size_t i = 0; i < a.size(); i++) {
-		result |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
+	for (idx_t i = 0; i < a.GetSize(); i++) {
+		result |= static_cast<unsigned char>(a_data[i]) ^ static_cast<unsigned char>(b_data[i]);
 	}
 	return result == 0;
 }
 
 //! The default quack_authentication_function: whether the client sent the token of the server.
 void CheckToken(const DataChunk &args, ExpressionState &state, Vector &result) {
-	auto client_token = args.GetValue(1, 0).GetValue<string>();
-	auto server_token = args.GetValue(2, 0).GetValue<string>();
-
-	result.SetValue(0, Value::BOOLEAN(TimingSafeEqual(client_token, server_token)));
+	auto &client_token = args.data[1];
+	auto &server_token = args.data[2];
+	BinaryExecutor::Execute<string_t, string_t, bool>(client_token, server_token, result, args.size(), TimingSafeEqual);
 }
 
 //! The default quack_authorization_function: every query runs as it was sent.
 void NopAuthorization(const DataChunk &args, ExpressionState &, Vector &result) {
-	result.SetValue(0, args.GetValue(1, 0));
+	result.Reference(args.data[1]);
 }
 
 //===--------------------------------------------------------------------===//
