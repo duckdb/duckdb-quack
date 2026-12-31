@@ -1,6 +1,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
+#include <algorithm>
 #include <cstdint>
 
 #include "common/quack_address.hpp"
@@ -9,9 +10,9 @@ namespace duckdb {
 
 namespace {
 
-//! Remove the prefix from the input, if the prefix matches.
+//! Remove the prefix from the input, if the prefix matches. The case does not matter.
 bool Take(string &input, const string &prefix) {
-	if (!StringUtil::StartsWith(input, prefix)) {
+	if (!StringUtil::CIEquals(input.substr(0, prefix.size()), prefix)) {
 		return false;
 	}
 	input.erase(0, prefix.size());
@@ -50,40 +51,72 @@ uint16_t ParsePort(const string &input) {
 	return port;
 }
 
+//! Whether a path segment reaches the server as it was written. It does if it is made of the characters that are
+//! never encoded in a URI (RFC 3986, "unreserved"), and is not one that is resolved on the way: `.` or `..`.
+bool IsValidSegment(const string &segment) {
+	auto is_unreserved = [](char c) {
+		return StringUtil::CharacterIsAlphaNumeric(c) || c == '-' || c == '.' || c == '_' || c == '~';
+	};
+	return !segment.empty() && segment != "." && segment != ".." &&
+	       std::all_of(segment.begin(), segment.end(), is_unreserved);
+}
+
+//! The path of a URI as a prefix: `/a/b` for both `/a/b` and `/a/b/`, and empty for `/`.
+string ParsePrefix(const string &path) {
+	string prefix;
+	auto remaining = path;
+	while (Take(remaining, "/") && !remaining.empty()) {
+		auto segment = TakeUntil(remaining, '/');
+		if (!IsValidSegment(segment)) {
+			throw InvalidInputException("Invalid path \"%s\" - must be made of segments of letters, digits, '-', '.', "
+			                            "'_' and '~', separated by '/'",
+			                            path);
+		}
+		prefix += "/" + segment;
+	}
+	return prefix;
+}
+
 //! A `quack:` URI taken apart.
 struct ParsedUri {
 	bool ipv6 = false;
 	string host;
 	//! Empty if the URI names no port.
 	optional<uint16_t> port;
+	//! The path without a trailing `/`. Empty if the URI names none.
+	string prefix;
 };
 
 ParsedUri ParseUri(const string &uri_p) {
-	auto uri = StringUtil::Lower(uri_p);
+	auto uri = uri_p;
 	StringUtil::Trim(uri);
 
 	if (!(Take(uri, "quack://") || Take(uri, "quack:"))) {
 		throw InvalidInputException("Invalid DuckDB Quack RPC URI, needs to start with 'quack:'");
 	}
+	// what is in front of the path names the server, which is case-insensitive; the path is not
+	auto server = StringUtil::Lower(TakeUntil(uri, '/'));
 
 	ParsedUri result;
-	result.ipv6 = Take(uri, "[");
-	result.host = TakeUntil(uri, result.ipv6 ? ']' : ':');
-	if (result.ipv6 && !Take(uri, "]")) {
+	result.ipv6 = Take(server, "[");
+	result.host = TakeUntil(server, result.ipv6 ? ']' : ':');
+	if (result.ipv6 && !Take(server, "]")) {
 		throw InvalidInputException("Invalid IPv6 URL, missing ']'");
 	}
 	if (result.host.empty()) {
 		throw InvalidInputException("Missing hostname");
 	}
-	if (result.host.find_first_of("/?#@[] \t") != string::npos) {
+	if (result.host.find_first_of("?#@[] \t") != string::npos) {
 		throw InvalidInputException("Invalid hostname \"%s\"", result.host);
 	}
 
-	if (Take(uri, ":")) {
-		result.port = ParsePort(uri);
-	} else if (!uri.empty()) {
-		throw InvalidInputException("Invalid Quack URI \"%s\": unexpected \"%s\" after the host", uri_p, uri);
+	if (Take(server, ":")) {
+		result.port = ParsePort(server);
+	} else if (!server.empty()) {
+		throw InvalidInputException("Invalid Quack URI \"%s\": unexpected \"%s\" after the host", uri_p, server);
 	}
+
+	result.prefix = ParsePrefix(uri);
 	return result;
 }
 
@@ -99,10 +132,11 @@ QuackAddress::QuackAddress(const string &uri) {
 	ipv6 = parsed.ipv6;
 	host = std::move(parsed.host);
 	port = parsed.port.value_or(DEFAULT_PORT);
+	prefix = std::move(parsed.prefix);
 }
 
 bool QuackAddress::operator==(const QuackAddress &other) const {
-	return ipv6 == other.ipv6 && host == other.host && port == other.port;
+	return ipv6 == other.ipv6 && host == other.host && port == other.port && prefix == other.prefix;
 }
 
 QuackAddress QuackAddress::WithPort(uint16_t new_port) const {
@@ -119,8 +153,12 @@ string QuackAddress::HttpUrl(bool ssl) const {
 	return StringUtil::Format("http%s://%s:%d", ssl ? "s" : "", UriHost(ipv6, host), port);
 }
 
+string QuackAddress::EndpointPath() const {
+	return prefix + "/quack";
+}
+
 string QuackAddress::ToString() const {
-	return "quack:" + UriHost(ipv6, host) + ":" + std::to_string(port);
+	return "quack:" + UriHost(ipv6, host) + ":" + std::to_string(port) + prefix;
 }
 
 QuackScope::QuackScope(const string &scope_p) : canonical(ALL_SERVERS) {
@@ -131,17 +169,16 @@ QuackScope::QuackScope(const string &scope_p) : canonical(ALL_SERVERS) {
 	}
 	auto parsed = ParseUri(scope_p);
 	canonical += UriHost(parsed.ipv6, parsed.host);
-	if (parsed.port) {
-		canonical += ":" + std::to_string(*parsed.port);
+	// a prefix belongs to one server, so it brings the port with it
+	if (parsed.port || !parsed.prefix.empty()) {
+		canonical += ":" + std::to_string(parsed.port.value_or(QuackAddress::DEFAULT_PORT)) + parsed.prefix;
 	}
 }
 
-QuackScope QuackScope::Server(const QuackAddress &address) {
-	return QuackScope(address.ToString());
-}
-
-QuackScope QuackScope::Host(const QuackAddress &address) {
-	return QuackScope(ALL_SERVERS + UriHost(address.IPv6(), address.Host()));
+vector<QuackScope> QuackScope::Covering(const QuackAddress &address) {
+	auto host = ALL_SERVERS + UriHost(address.IPv6(), address.Host());
+	auto server = host + ":" + std::to_string(address.Port());
+	return {QuackScope(server + address.Prefix()), QuackScope(server), QuackScope(host), QuackScope(ALL_SERVERS)};
 }
 
 optional<QuackAddress> QuackScope::Address() const {

@@ -75,11 +75,11 @@ public:
 	string HttpUrl() const {
 		return address.HttpUrl(ssl);
 	}
-	//! The HTTP path the requests are sent to.
+	//! The HTTP path the requests are sent to, e.g. `/duckdb/quack`.
 	string Path() const {
-		return "/quack";
+		return address.EndpointPath();
 	}
-	//! The URL the requests are sent to, e.g. `https://localhost:9494/quack`.
+	//! The URL the requests are sent to, e.g. `https://localhost:9494/duckdb/quack`.
 	string HttpEndpoint() const {
 		return HttpUrl() + Path();
 	}

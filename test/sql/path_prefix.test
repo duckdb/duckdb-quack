@@ -1,0 +1,108 @@
+# name: test/sql/path_prefix.test
+# description: A client puts the path of a quack URI in front of the endpoint, for a reverse proxy that removes it again
+# group: [sql]
+
+require quack
+
+require httpfs
+
+statement ok
+SET quack_default_client_id='';
+
+# a mismatch in an error that mentions HTTP fails the test, instead of skipping it
+set ignore_error_messages
+
+# There is no proxy in this test. The server gets the requests as the client sends them and does not know the prefix,
+# so the error shows where a request went.
+
+statement ok server
+call quack_serve('quack:localhost:9616', token => 'asdf');
+
+# --- 1. The requests go to the endpoint below the prefix ---
+
+query I
+from quack_query('quack:localhost:9616', 'select 42', token => 'asdf');
+----
+42
+
+statement error
+from quack_query('quack:localhost:9616/duckdb', 'select 42', token => 'asdf');
+----
+HTTP 404 for HTTP POST to 'http://localhost:9616/duckdb/quack'
+
+statement error
+attach 'quack:localhost:9616/duckdb' as remote (type quack, token 'asdf');
+----
+HTTP 404 for HTTP POST to 'http://localhost:9616/duckdb/quack'
+
+# the prefix keeps its case, unlike the scheme and the host, and a trailing slash makes no difference
+statement error
+from quack_query('QUACK://LocalHost:9616/api/v1.0/DuckDB/', 'select 42', token => 'asdf');
+----
+HTTP 404 for HTTP POST to 'http://localhost:9616/api/v1.0/DuckDB/quack'
+
+# a slash alone is no prefix
+query I
+from quack_query('quack:localhost:9616/', 'select 43', token => 'asdf');
+----
+43
+
+# the URI names the prefix, not the endpoint
+statement error
+from quack_query('quack:localhost:9616/quack', 'select 42', token => 'asdf');
+----
+HTTP 404 for HTTP POST to 'http://localhost:9616/quack/quack'
+
+statement ok server
+call quack_stop('quack:localhost:9616');
+
+# --- 2. ... also from a client that pins the server certificate ---
+
+statement ok server
+call quack_serve('quack:localhost:9616', disable_ssl => false, token => 'asdf', ssl_cert_file => 'test/certs/server.pem', ssl_key_file => 'test/certs/private_key.pem');
+
+query I
+from quack_query('quack:localhost:9616', 'select 44', token => 'asdf', ssl_fingerprint => '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+----
+44
+
+statement error
+from quack_query('quack:localhost:9616/duckdb', 'select 44', token => 'asdf', ssl_fingerprint => '2B:31:F0:0A:44:D3:E8:D0:5B:82:C4:0A:31:3D:EC:F2:31:01:1E:0A:3A:37:73:6B:50:99:BC:99:84:37:BC:EA');
+----
+HTTP 404 for HTTP POST to 'https://localhost:9616/duckdb/quack'
+
+statement ok server
+call quack_stop('quack:localhost:9616');
+
+# --- 3. A server has no prefix: the proxy in front of it removes it ---
+
+statement error
+call quack_serve('quack:localhost:9616/duckdb', token => 'asdf');
+----
+A Quack server cannot listen on a path ("/duckdb")
+
+# also when it comes from the scope of a secret
+statement ok
+create secret tenant (type quack, token 'asdf', scope 'quack:localhost:9616/tenant');
+
+statement error
+call quack_serve(secret => 'tenant');
+----
+A Quack server cannot listen on a path ("/tenant")
+
+# the server can still take the token from that secret
+query II
+select listen_uri, auth_token from quack_serve('quack:localhost:9616', secret => 'tenant');
+----
+quack:localhost:9616	asdf
+
+statement ok
+call quack_stop('quack:localhost:9616');
+
+statement ok
+drop secret tenant;
+
+query I
+select count(*) from quack_server_list();
+----
+0

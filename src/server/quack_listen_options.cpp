@@ -23,6 +23,11 @@ QuackListenOptions::QuackListenOptions(QuackAddress address_p, string token_p, Q
 		    "Only localhost is allowed as a Quack RPC hostname by default, set allow_other_hostname=true to override. "
 		    "We strongly recommend reverse-proxying the Quack RPC when making it publicly available.");
 	}
+	if (!address.Prefix().empty()) {
+		throw InvalidInputException("A Quack server cannot listen on a path (\"%s\"), it always answers on \"/quack\". "
+		                            "To reach it below a path, let a reverse proxy remove that path from the requests",
+		                            address.Prefix());
+	}
 	ValidateToken(token);
 }
 

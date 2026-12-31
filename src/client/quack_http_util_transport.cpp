@@ -68,7 +68,7 @@ string QuackHttpUtilTransport::Post(const QuackTransportRequest &request) {
 	}
 	if (!response || !response->Success()) {
 		string error = response ? response->GetError() : "no response";
-		throw IOException("Failed to send message: %s", error);
+		throw IOException("Failed to send message: %s for HTTP POST to '%s'", error, request_url);
 	}
 	return std::move(post_request.buffer_out);
 }

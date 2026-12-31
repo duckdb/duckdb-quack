@@ -93,8 +93,9 @@ there is none, the only `quack` secret there is. A path given explicitly always 
 the scope of the secret, and a secret scoped to nothing more specific than `quack:` leaves the
 default host in place.
 
-A scope is `quack:` (every server, the default), `quack:host` (every port of that host) or
-`quack:host:port` (one server).
+A scope is `quack:` (every server, the default), `quack:host` (every port of that host),
+`quack:host:port` (one server, whatever the prefix) or `quack:host:port/prefix` (one path prefix of one
+server, see below). Of the secrets that cover an address, the one with the most specific scope is used.
 
 We can also copy data from client to server:
 
@@ -107,6 +108,45 @@ CREATE TABLE remote.hello2 AS FROM VALUES ('world2') v(s);
 -- on server
 FROM hello2;
 ```
+
+### Running multiple servers behind a proxy
+
+A reverse proxy can put several Quack servers behind one host name and port, and tell them apart by
+path. The servers need nothing special for this:
+
+```sql
+-- on the first server
+CALL quack_serve('quack:localhost:9494', token = 'token_a');
+```
+
+```sql
+-- on the second server, another DuckDB instance
+CALL quack_serve('quack:localhost:9495', token = 'token_b');
+```
+
+The proxy gives each server a path, and removes that path from the requests it passes on. In nginx, the
+`/` at the end of `proxy_pass` does that:
+
+```nginx
+location /tenant-a/ {
+    proxy_pass http://localhost:9494/;
+}
+location /tenant-b/ {
+    proxy_pass http://localhost:9495/;
+}
+```
+
+A client adds the path to the URI, and a secret can be scoped to it:
+
+```sql
+CREATE SECRET tenant_a (TYPE quack, TOKEN 'token_a', SCOPE 'quack:example.com:443/tenant-a');
+CREATE SECRET tenant_b (TYPE quack, TOKEN 'token_b', SCOPE 'quack:example.com:443/tenant-b');
+ATTACH 'quack:example.com:443/tenant-a' AS a;
+ATTACH 'quack:example.com:443/tenant-b' AS b;
+```
+
+The path is a prefix: the client puts it in front of `/quack`, which is where a server always answers. So
+`quack:example.com:443/tenant-a` sends its requests to `https://example.com:443/tenant-a/quack`.
 
 ## Development
 
