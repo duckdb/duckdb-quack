@@ -22,6 +22,8 @@ QuackHttpUtilTransport::QuackHttpUtilTransport(ClientContext &context, const Qua
 		// COMMIT and ROLLBACK are sent when the transaction is already gone, and looking up a secret needs one
 		http_params = http_util.InitializeParameters(db, request_url);
 	}
+	// A server never redirects. Following one would send the token and the data to whatever address is in the answer.
+	http_params->follow_location = false;
 	// Quack owns the retries and the timeout: the HTTP settings for them do not apply.
 	http_params->retries = 0;
 	http_params->timeout_usec = 0;
