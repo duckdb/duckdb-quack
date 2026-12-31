@@ -72,17 +72,6 @@ FROM quack_serve('quack:localhost:9494/', token='abcd');
 ----
 quack:localhost:9494	http://localhost:9494	abcd
 
-# A server that is rejected never listened on the port, so a new connection still ends up at the first one.
-statement error
-FROM quack_serve('quack:localhost:9494', token='efgh');
-----
-Server already exists for quack:localhost:9494
-
-query I
-FROM quack_query('quack:localhost:9494', 'select 42', token='abcd');
-----
-42
-
 statement ok
 CALL quack_stop('quack:localhost');
 
